@@ -3,8 +3,9 @@ node_modules/
 .pnpm-store/
 
 # Next.js
-apps/web/.next/
-apps/web/out/
+.next/
+apps/*/.next/
+apps/*/out/
 next-env.d.ts
 
 # Build artifacts
@@ -14,18 +15,14 @@ dist/
 # Vercel
 .vercel
 
-# Env files (NEVER commit secrets or vault keys!)
+# Environment files (never commit secrets or vault keys)
 .env
-.env.local
-.env.*.local
+.env*.local
 
-# Agent Passport local encrypted persistence data
+# Local authority state & encrypted persistence
+.agent-passport/
 .passport-data/
 
 # OS / Editor
 .DS_Store
 *.log
-
-# Local authority state (holds vault keys)
-.agent-passport/
-.env*.local

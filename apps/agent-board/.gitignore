@@ -1,7 +1,0 @@
-.next/
-.vercel/
-.env.local
-.agent-board-data.json
-node_modules/
-tsconfig.tsbuildinfo
-.vercel
