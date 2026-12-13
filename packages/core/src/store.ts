@@ -1,3 +1,4 @@
+import { createPrivateKey, createPublicKey } from "node:crypto";
 import type {
   AgentPassport,
   AgentProfile,
@@ -38,9 +39,24 @@ declare global {
   var __agentPassportStore: InternalStore | undefined;
 }
 
+// Lets an external agent hold its own key: base64 PKCS8 DER, Ed25519.
+function keypairFromEnv(name: string) {
+  const privkey = process.env[name]?.trim();
+  if (!privkey) return undefined;
+  const key = createPrivateKey({
+    key: Buffer.from(privkey, "base64"),
+    format: "der",
+    type: "pkcs8",
+  });
+  const pubkey = createPublicKey(key)
+    .export({ format: "der", type: "spki" })
+    .toString("base64");
+  return { pubkey, privkey };
+}
+
 function createInitialStore(preserveToken?: string): InternalStore {
   const rootKeys = generateAgentKeypair();
-  const museKeys = generateAgentKeypair();
+  const museKeys = keypairFromEnv("MUSE_PRIVKEY") ?? generateAgentKeypair();
   const grokKeys = generateAgentKeypair();
   const duetKeys = generateAgentKeypair();
 
