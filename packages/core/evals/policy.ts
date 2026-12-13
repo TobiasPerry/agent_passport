@@ -33,7 +33,16 @@ function passport(limits: Partial<CapabilityScope> = {}): AgentPassport {
 }
 function signed(p: AgentPassport, action: string, extra: Partial<ExecutionRequest> = {}): ExecutionRequest {
   const provider = action.split(":")[0];
-  const req = { passport: p, provider, action, resource: provider === "pagos" ? "vercel.com" : REPO, params: {}, ...extra };
+  const req = {
+    passport: p,
+    provider,
+    action,
+    resource: provider === "pagos" ? "vercel.com" : REPO,
+    params: {},
+    nonce: randomUUID(),
+    request_timestamp: Date.now(),
+    ...extra,
+  };
   return { ...req, request_signature: signExecutionRequest(req as never, muse.privkey) } as ExecutionRequest;
 }
 const send = async (p: AgentPassport, action: string, extra?: Partial<ExecutionRequest>) =>
@@ -72,13 +81,15 @@ const balance = () => getStateSnapshot().vault.pagos_balance_cents;
   assert.equal(getPassportUsage(p.passport_id).spent_cents, 2000);
 }
 
-// the same signed request works once
+// the same signed request works once, and signed requests must include nonce + request_timestamp
 {
   const req = signed(passport(), "github:create_issue", { nonce: randomUUID(), request_timestamp: Date.now() });
   assert.equal((await verifyAndExecute(req)).trace.status, "APPROVED");
   assert.match(why((await verifyAndExecute(req)).trace), /Replay/);
   const old = signed(passport(), "github:create_issue", { nonce: randomUUID(), request_timestamp: Date.now() - 120_000 });
   assert.match(why((await verifyAndExecute(old)).trace), /window/);
+  const missingReplay = signed(passport(), "github:create_issue", { nonce: undefined, request_timestamp: undefined });
+  assert.match(why((await verifyAndExecute(missingReplay)).trace), /nonce and request_timestamp/);
 }
 
 // three real attempts to break the rules freeze a passport; forged or misshapen ones don't
@@ -129,9 +140,15 @@ const balance = () => getStateSnapshot().vault.pagos_balance_cents;
 
 // outside content: left to the judge when there is one, a person otherwise
 {
-  const req = signed(passport(), "github:create_issue", { untrusted_context: "A normal web page." });
-  assert.equal(evaluateDeterministicPolicy(req, { contextIsJudged: true }).verdict, "ALLOW");
-  assert.equal(evaluateDeterministicPolicy(req).verdict, "ESCALATE");
+  const p = passport();
+  assert.equal(
+    evaluateDeterministicPolicy(signed(p, "github:create_issue", { untrusted_context: "A normal web page." }), { contextIsJudged: true }).verdict,
+    "ALLOW"
+  );
+  assert.equal(
+    evaluateDeterministicPolicy(signed(p, "github:create_issue", { untrusted_context: "A normal web page." })).verdict,
+    "ESCALATE"
+  );
   const hidden = signed(passport(), "github:create_issue", { input_tainted: true });
   assert.equal(evaluateDeterministicPolicy(hidden, { contextIsJudged: true }).verdict, "ESCALATE");
 }

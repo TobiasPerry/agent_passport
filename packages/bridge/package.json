@@ -1,0 +1,16 @@
+{
+  "name": "@agent-passport/bridge",
+  "version": "0.1.0",
+  "description": "Zero-dependency local stdio <-> Streamable HTTP MCP bridge CLI for Agent Passport",
+  "type": "module",
+  "bin": {
+    "agent-passport-bridge": "./bin/agent-passport-bridge.mjs"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

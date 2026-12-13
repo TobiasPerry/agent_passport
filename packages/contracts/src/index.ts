@@ -440,6 +440,8 @@ export const UpstreamMcpServerSummarySchema = z.object({
   display_name: z.string().min(1),
   url: z.string().url(),
   domain: z.string().min(1),
+  auth_header_name: z.string().min(1).optional(),
+  secret_env: z.string().min(1).optional(),
   has_auth_header: z.boolean(),
   auth_header_masked: z.string(),
   allowed_tools: z.array(z.string()), // ["*"] or explicit tool names
@@ -648,8 +650,8 @@ export const RegisterUpstreamMcpInputSchema = z.object({
   url: z.string().url(),
   /** Server-only secret header value (e.g. 'Bearer sk_...'). NEVER returned in responses. */
   auth_header: z.string().optional(),
-  /** Optional custom header name (default: 'Authorization'). */
-  auth_header_name: z.string().min(1).max(64).default("Authorization"),
+  /** Optional custom header name (preserves existing header name on update; defaults to 'Authorization' when new). */
+  auth_header_name: z.string().min(1).max(64).optional(),
   /** Optional env var name holding the secret (used by zero-secret .passport manifests). */
   secret_env: z.string().min(1).max(64).optional(),
   allowed_tools: z.array(z.string().min(1)).default(["*"]),

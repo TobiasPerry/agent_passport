@@ -5,8 +5,14 @@ import type {
   UpstreamMcpServerSummary,
   UpstreamMcpTool,
 } from "@agent-passport/contracts";
-import { validateCimdUrl, type CimdResolveOptions } from "../auth/cimd";
 import {
+  pinnedFetch,
+  validateCimdUrl,
+  type CimdResolveOptions,
+  type ResolvedIp,
+} from "../auth/cimd";
+import {
+  getServiceToken,
   getStoredUpstreamMcpServer,
   getVaultSecrets,
   listAllUpstreamSecrets,
@@ -17,13 +23,68 @@ import {
 
 // ============================================================================
 // Universal Downstream MCP Vault Proxy
-// Registers any remote Streamable HTTP MCP server with SSRF protection,
-// server-only auth headers, least-privilege tool filtering, and outbound/inbound
+// Registers any remote Streamable HTTP MCP server with DNS-pinned SSRF protection,
+// server-only auth headers, locked-down secret_env allowlist, least-privilege tool
+// filtering, full Streamable HTTP (SSE + Mcp-Session-Id), and complete inbound
 // secret redaction. Zero UI / Next.js dependencies!
 // ============================================================================
 
 const UPSTREAM_TIMEOUT_MS = 10_000;
 const UPSTREAM_MAX_BYTES = 512 * 1024;
+const MCP_PROTOCOL_VERSION = "2025-03-26";
+const MCP_CLIENT_INFO = {
+  name: "agent-passport-vault-proxy",
+  version: "0.1.0",
+};
+
+/** Only explicitly namespaced env vars may be referenced by upstream MCP servers. */
+export const UPSTREAM_SECRET_ENV_PATTERN = /^AP_UPSTREAM_SECRET_[A-Z0-9_]+$/;
+
+/** Per-upstream `Mcp-Session-Id` cache for Streamable HTTP sessions. */
+const upstreamSessions = new Map<string, string>();
+/** Tracks the URL for which we have already attempted an `initialize` handshake. */
+const upstreamInitializedUrls = new Map<string, string>();
+
+let rpcIdCounter = 1;
+function nextRpcId(): number {
+  return rpcIdCounter++;
+}
+
+/** Clears cached Streamable HTTP session state (useful on re-registration or tests). */
+export function clearUpstreamSessionCache(upstreamId?: string): void {
+  if (upstreamId) {
+    upstreamSessions.delete(upstreamId);
+    upstreamInitializedUrls.delete(upstreamId);
+  } else {
+    upstreamSessions.clear();
+    upstreamInitializedUrls.clear();
+  }
+}
+
+function validateSecretEnvName(secretEnv: string | undefined): string | undefined {
+  if (secretEnv === undefined) return undefined;
+  const trimmed = secretEnv.trim();
+  if (!trimmed) return undefined;
+  if (!UPSTREAM_SECRET_ENV_PATTERN.test(trimmed)) {
+    throw new Error(
+      `Invalid secret_env '${trimmed}': must match ${UPSTREAM_SECRET_ENV_PATTERN.source} (arbitrary process environment variables are not allowed)`
+    );
+  }
+  return trimmed;
+}
+
+function sanitizeUpstreamSummary(
+  summary: UpstreamMcpServerSummary,
+  server: StoredUpstreamMcpServer
+): UpstreamMcpServerSummary {
+  if (server.secret_env && !server.auth_header.trim()) {
+    return {
+      ...summary,
+      auth_header_masked: `env:${server.secret_env}`,
+    };
+  }
+  return summary;
+}
 
 function isToolAllowedByUpstreamPolicy(
   toolName: string,
@@ -42,25 +103,403 @@ function isToolAllowedByUpstreamPolicy(
 function resolveUpstreamAuthHeader(server: StoredUpstreamMcpServer): string {
   if (server.auth_header.trim()) return server.auth_header.trim();
   if (server.secret_env) {
+    if (!UPSTREAM_SECRET_ENV_PATTERN.test(server.secret_env)) {
+      return "";
+    }
     const val = process.env[server.secret_env]?.trim();
     if (val) return val;
   }
   return "";
 }
 
-function redactSecretsFromText(text: string): string {
-  const secrets = [
+/**
+ * Redacts all known Vault secrets (GitHub, Slack, Linear, Vercel, and all
+ * registered upstream MCP credentials) including exact strings, URL-encoded,
+ * base64, and base64url encodings.
+ */
+export function redactSecretsFromText(text: string): string {
+  if (!text) return text;
+
+  const rawCandidates = [
     getVaultSecrets().github_token,
+    getServiceToken("slack"),
+    getServiceToken("linear"),
+    getServiceToken("vercel"),
     ...listAllUpstreamSecrets(),
-  ].filter((s) => s && s.length >= 8);
+  ];
+
+  const baseSecrets = new Set<string>();
+  for (const raw of rawCandidates) {
+    if (!raw) continue;
+    const trimmed = raw.trim();
+    if (trimmed.length >= 8) {
+      baseSecrets.add(trimmed);
+      const bearer = /^Bearer\s+(.+)$/i.exec(trimmed);
+      if (bearer?.[1] && bearer[1].trim().length >= 8) {
+        baseSecrets.add(bearer[1].trim());
+      }
+    }
+  }
+
+  const variants = new Set<string>();
+  for (const secret of baseSecrets) {
+    variants.add(secret);
+    const urlEncoded = encodeURIComponent(secret);
+    if (urlEncoded.length >= 8) variants.add(urlEncoded);
+    const b64 = Buffer.from(secret, "utf8").toString("base64");
+    if (b64.length >= 8) variants.add(b64);
+    const b64Url = Buffer.from(secret, "utf8").toString("base64url");
+    if (b64Url.length >= 8) variants.add(b64Url);
+  }
+
+  // Replace longer encoded/prefixed variants before shorter substrings
+  const sortedVariants = Array.from(variants).sort((a, b) => b.length - a.length);
 
   let clean = text;
-  for (const secret of secrets) {
-    if (clean.includes(secret)) {
-      clean = clean.split(secret).join("[REDACTED_VAULT_SECRET]");
+  for (const variant of sortedVariants) {
+    if (clean.includes(variant)) {
+      clean = clean.split(variant).join("[REDACTED_VAULT_SECRET]");
     }
   }
   return clean;
+}
+
+async function readBoundedText(
+  res: Response,
+  maxBytes: number,
+  upstreamId: string
+): Promise<string> {
+  const contentLength = res.headers.get("content-length");
+  if (contentLength && Number(contentLength) > maxBytes) {
+    throw new Error(
+      `Upstream MCP '${upstreamId}' response exceeded ${maxBytes} bytes`
+    );
+  }
+
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new Error(
+        `Upstream MCP '${upstreamId}' response exceeded ${maxBytes} bytes`
+      );
+    }
+    return text;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error(
+          `Upstream MCP '${upstreamId}' response exceeded ${maxBytes} bytes`
+        );
+      }
+      chunks.push(value);
+    }
+  }
+
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
+}
+
+function isJsonRpcResponseObject(val: unknown): val is Record<string, unknown> {
+  if (!val || typeof val !== "object" || Array.isArray(val)) return false;
+  const obj = val as Record<string, unknown>;
+  return "result" in obj || "error" in obj;
+}
+
+function extractMatchingJsonRpcFromPayload(
+  payload: string,
+  expectedId: number | string | null
+): { exact?: Record<string, unknown>; candidate?: Record<string, unknown> } {
+  const trimmed = payload.trim();
+  if (!trimmed || trimmed === "[DONE]") return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return {};
+  }
+
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  let candidate: Record<string, unknown> | undefined;
+  for (const item of items) {
+    if (!isJsonRpcResponseObject(item)) continue;
+    candidate = item;
+    if (expectedId !== null && item.id === expectedId) {
+      return { exact: item, candidate: item };
+    }
+  }
+  return { candidate };
+}
+
+function parseSseEventBlock(block: string): string {
+  const dataLines: string[] = [];
+  for (const rawLine of block.split(/\r?\n/)) {
+    if (!rawLine || rawLine.startsWith(":")) continue;
+    if (rawLine.startsWith("data:")) {
+      const rest = rawLine.slice(5);
+      dataLines.push(rest.startsWith(" ") ? rest.slice(1) : rest);
+    }
+  }
+  return dataLines.join("\n");
+}
+
+async function readBoundedSseJsonRpc(
+  res: Response,
+  expectedId: number | string | null,
+  maxBytes: number,
+  upstreamId: string
+): Promise<Record<string, unknown>> {
+  const contentLength = res.headers.get("content-length");
+  if (contentLength && Number(contentLength) > maxBytes) {
+    throw new Error(
+      `Upstream MCP '${upstreamId}' SSE response exceeded ${maxBytes} bytes`
+    );
+  }
+
+  let lastCandidate: Record<string, unknown> | undefined;
+
+  const inspectBlocks = (blocks: string[]): Record<string, unknown> | undefined => {
+    for (const block of blocks) {
+      const dataPayload = parseSseEventBlock(block);
+      if (!dataPayload) continue;
+      const { exact, candidate } = extractMatchingJsonRpcFromPayload(
+        dataPayload,
+        expectedId
+      );
+      if (exact) return exact;
+      if (candidate) lastCandidate = candidate;
+    }
+    return undefined;
+  };
+
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new Error(
+        `Upstream MCP '${upstreamId}' SSE response exceeded ${maxBytes} bytes`
+      );
+    }
+    const exact = inspectBlocks(text.split(/\r?\n\r?\n/));
+    if (exact) return exact;
+    if (lastCandidate) return lastCandidate;
+    throw new Error(
+      `Upstream MCP '${upstreamId}' SSE stream contained no JSON-RPC response`
+    );
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let totalBytes = 0;
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel();
+          throw new Error(
+            `Upstream MCP '${upstreamId}' SSE response exceeded ${maxBytes} bytes`
+          );
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop() ?? "";
+        const exact = inspectBlocks(parts);
+        if (exact) {
+          await reader.cancel();
+          return exact;
+        }
+      }
+    }
+
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const exact = inspectBlocks(buffer.split(/\r?\n\r?\n/));
+      if (exact) return exact;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (lastCandidate) return lastCandidate;
+  throw new Error(
+    `Upstream MCP '${upstreamId}' SSE stream contained no JSON-RPC response`
+  );
+}
+
+async function parseUpstreamRpcResponse(
+  res: Response,
+  expectedId: number | string | null,
+  upstreamId: string
+): Promise<Record<string, unknown>> {
+  const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+  if (contentType.includes("text/event-stream")) {
+    return readBoundedSseJsonRpc(res, expectedId, UPSTREAM_MAX_BYTES, upstreamId);
+  }
+
+  const text = await readBoundedText(res, UPSTREAM_MAX_BYTES, upstreamId);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(
+      `Upstream MCP '${upstreamId}' did not return valid JSON-RPC`
+    );
+  }
+
+  if (Array.isArray(parsed)) {
+    const exact = parsed.find(
+      (item) => isJsonRpcResponseObject(item) && item.id === expectedId
+    );
+    if (exact && isJsonRpcResponseObject(exact)) return exact;
+    const fallback = parsed.find(isJsonRpcResponseObject);
+    if (fallback) return fallback;
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(
+      `Upstream MCP '${upstreamId}' did not return valid JSON-RPC object`
+    );
+  }
+
+  return parsed as Record<string, unknown>;
+}
+
+async function postUpstreamHttp(
+  server: StoredUpstreamMcpServer,
+  body: Record<string, unknown>,
+  sessionId: string | undefined,
+  resolvedIps: ResolvedIp[] | undefined,
+  options: CimdResolveOptions
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+    "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+    "User-Agent": "agent-passport-vault-proxy/1.0",
+  };
+  const secret = resolveUpstreamAuthHeader(server);
+  if (secret) {
+    headers[server.auth_header_name || "Authorization"] = secret;
+  }
+  if (sessionId) {
+    headers["Mcp-Session-Id"] = sessionId;
+  }
+
+  const reqInit: RequestInit & { signal?: AbortSignal } = {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  };
+
+  if (options.fetchImpl) {
+    return options.fetchImpl(server.url, reqInit);
+  }
+  if (resolvedIps && resolvedIps.length > 0) {
+    return pinnedFetch(server.url, reqInit, resolvedIps);
+  }
+  return fetch(server.url, reqInit);
+}
+
+async function drainResponseQuietly(res: Response): Promise<void> {
+  try {
+    if (res.body) {
+      await res.body.cancel();
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+/**
+ * Attempts a Streamable HTTP MCP `initialize` handshake (+ `notifications/initialized`
+ * when a session is established). Gracefully falls back to stateless mode if the
+ * upstream does not implement `initialize` or returns no `Mcp-Session-Id` header.
+ */
+async function ensureUpstreamSession(
+  server: StoredUpstreamMcpServer,
+  resolvedIps: ResolvedIp[] | undefined,
+  options: CimdResolveOptions,
+  forceReinitialize = false
+): Promise<string | undefined> {
+  const cachedUrl = upstreamInitializedUrls.get(server.upstream_id);
+  if (!forceReinitialize && cachedUrl === server.url) {
+    return upstreamSessions.get(server.upstream_id);
+  }
+
+  upstreamSessions.delete(server.upstream_id);
+  upstreamInitializedUrls.set(server.upstream_id, server.url);
+
+  const initId = nextRpcId();
+  let initRes: Response;
+  try {
+    initRes = await postUpstreamHttp(
+      server,
+      {
+        jsonrpc: "2.0",
+        id: initId,
+        method: "initialize",
+        params: {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: MCP_CLIENT_INFO,
+        },
+      },
+      undefined,
+      resolvedIps,
+      options
+    );
+  } catch {
+    // Proceed statelessly if upstream rejects or doesn't support initialize
+    return undefined;
+  }
+
+  const sessionId = initRes.headers.get("mcp-session-id")?.trim() || undefined;
+  if (!initRes.ok) {
+    await drainResponseQuietly(initRes);
+    return undefined;
+  }
+
+  // Consume initialize body (supports both JSON and SSE) so socket completes cleanly
+  try {
+    await parseUpstreamRpcResponse(initRes, initId, server.upstream_id);
+  } catch {
+    await drainResponseQuietly(initRes);
+  }
+
+  if (sessionId) {
+    upstreamSessions.set(server.upstream_id, sessionId);
+    try {
+      const notifyRes = await postUpstreamHttp(
+        server,
+        {
+          jsonrpc: "2.0",
+          method: "notifications/initialized",
+        },
+        sessionId,
+        resolvedIps,
+        options
+      );
+      await drainResponseQuietly(notifyRes);
+    } catch {
+      // Non-fatal: some upstreams do not require notifications/initialized
+    }
+  }
+
+  return sessionId;
 }
 
 async function callUpstreamJsonRpc(
@@ -74,51 +513,65 @@ async function callUpstreamJsonRpc(
     throw new Error(`Upstream MCP SSRF/URL check failed: ${urlCheck.error}`);
   }
 
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-    "User-Agent": "agent-passport-vault-proxy/1.0",
+  const resolvedIps = urlCheck.resolvedIps;
+  let sessionId = await ensureUpstreamSession(server, resolvedIps, options, false);
+
+  const invokeOnce = async (
+    activeSessionId: string | undefined
+  ): Promise<{ res: Response; id: number }> => {
+    const id = nextRpcId();
+    const res = await postUpstreamHttp(
+      server,
+      {
+        jsonrpc: "2.0",
+        id,
+        method,
+        params,
+      },
+      activeSessionId,
+      resolvedIps,
+      options
+    );
+    return { res, id };
   };
-  const secret = resolveUpstreamAuthHeader(server);
-  if (secret) {
-    headers[server.auth_header_name || "Authorization"] = secret;
+
+  let { res, id } = await invokeOnce(sessionId);
+
+  // Per MCP Streamable HTTP spec, 400/404 can indicate an expired or required session.
+  // Clear cached session, re-initialize once, and retry if a session was established.
+  if (res.status === 400 || res.status === 404) {
+    await drainResponseQuietly(res);
+    clearUpstreamSessionCache(server.upstream_id);
+    const refreshedSession = await ensureUpstreamSession(
+      server,
+      resolvedIps,
+      options,
+      true
+    );
+    if (refreshedSession && refreshedSession !== sessionId) {
+      sessionId = refreshedSession;
+      ({ res, id } = await invokeOnce(sessionId));
+    } else {
+      throw new Error(
+        `Upstream MCP '${server.upstream_id}' returned HTTP ${res.status}`
+      );
+    }
   }
 
-  const fetcher = options.fetchImpl ?? fetch;
-  const res = await fetcher(server.url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: Date.now(),
-      method,
-      params,
-    }),
-    redirect: "error",
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-  });
-
   if (!res.ok) {
+    await drainResponseQuietly(res);
     throw new Error(
       `Upstream MCP '${server.upstream_id}' returned HTTP ${res.status}`
     );
   }
 
-  const text = await res.text();
-  if (Buffer.byteLength(text, "utf8") > UPSTREAM_MAX_BYTES) {
-    throw new Error(
-      `Upstream MCP '${server.upstream_id}' response exceeded ${UPSTREAM_MAX_BYTES} bytes`
-    );
+  // Update cached session if server rotated or issued one on this response
+  const returnedSessionId = res.headers.get("mcp-session-id")?.trim();
+  if (returnedSessionId) {
+    upstreamSessions.set(server.upstream_id, returnedSessionId);
   }
 
-  let parsed: Record<string, unknown>;
-  try {
-    parsed = JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    throw new Error(
-      `Upstream MCP '${server.upstream_id}' did not return valid JSON-RPC`
-    );
-  }
+  const parsed = await parseUpstreamRpcResponse(res, id, server.upstream_id);
 
   if (parsed.error && typeof parsed.error === "object") {
     const errObj = parsed.error as { message?: unknown };
@@ -176,7 +629,8 @@ function normalizeDiscoveredTools(
 
 /**
  * Registers or updates a downstream MCP server inside the Access Keys Vault.
- * Validates URL against SSRF, stores secret server-side, and optionally discovers tools.
+ * Validates URL against SSRF, enforces `secret_env` allowlist, stores secret
+ * server-side, and optionally discovers tools.
  */
 export async function registerUpstreamMcpServer(
   input: RegisterUpstreamMcpInput,
@@ -187,11 +641,19 @@ export async function registerUpstreamMcpServer(
     throw new Error(urlCheck.error);
   }
 
+  const validatedSecretEnv = validateSecretEnvName(input.secret_env);
   const existing = getStoredUpstreamMcpServer(input.upstream_id);
+  const effectiveSecretEnv =
+    input.secret_env !== undefined
+      ? validatedSecretEnv
+      : validateSecretEnvName(existing?.secret_env);
+
   const authHeader =
     input.auth_header !== undefined
       ? input.auth_header.trim()
       : existing?.auth_header ?? "";
+
+  clearUpstreamSessionCache(input.upstream_id);
 
   const server: StoredUpstreamMcpServer = {
     upstream_id: input.upstream_id,
@@ -200,7 +662,7 @@ export async function registerUpstreamMcpServer(
     domain: urlCheck.domain,
     auth_header_name: input.auth_header_name || "Authorization",
     auth_header: authHeader,
-    secret_env: input.secret_env ?? existing?.secret_env,
+    secret_env: effectiveSecretEnv,
     allowed_tools: [...(input.allowed_tools ?? ["*"])],
     blocked_tools: [...(input.blocked_tools ?? [])],
     discovered_tools: existing?.discovered_tools ?? [],
@@ -220,12 +682,16 @@ export async function registerUpstreamMcpServer(
       );
       server.last_synced_at = Date.now();
     } catch (err) {
-      discoveryError =
-        err instanceof Error ? err.message : "Failed to discover upstream tools";
+      discoveryError = redactSecretsFromText(
+        err instanceof Error ? err.message : "Failed to discover upstream tools"
+      );
     }
   }
 
-  const summary = upsertUpstreamMcpServer(server);
+  const summary = sanitizeUpstreamSummary(
+    upsertUpstreamMcpServer(server),
+    server
+  );
   return { summary, ...(discoveryError ? { discovery_error: discoveryError } : {}) };
 }
 
@@ -248,7 +714,7 @@ export async function syncUpstreamMcpTools(
     server.blocked_tools
   );
   server.last_synced_at = Date.now();
-  return upsertUpstreamMcpServer(server);
+  return sanitizeUpstreamSummary(upsertUpstreamMcpServer(server), server);
 }
 
 /**

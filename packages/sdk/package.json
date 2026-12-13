@@ -1,25 +1,57 @@
 {
   "name": "@agent-passport/sdk",
   "version": "0.1.0",
-  "private": true,
+  "description": "Standalone Ed25519 client SDK, Vercel AI SDK tools, and MCP OAuth 2.1 + CIMD helpers for Agent Passport Authority.",
+  "private": false,
   "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
   "exports": {
-    ".": "./src/index.ts",
-    "./vercel-ai": "./src/vercel-ai.ts",
-    "./mcp-cimd": "./src/mcp-cimd.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./src/index.ts"
+    },
+    "./crypto": {
+      "types": "./dist/crypto.d.ts",
+      "import": "./dist/crypto.js",
+      "default": "./src/crypto.ts"
+    },
+    "./vercel-ai": {
+      "types": "./dist/vercel-ai.d.ts",
+      "import": "./dist/vercel-ai.js",
+      "default": "./src/vercel-ai.ts"
+    },
+    "./mcp-cimd": {
+      "types": "./dist/mcp-cimd.d.ts",
+      "import": "./dist/mcp-cimd.js",
+      "default": "./src/mcp-cimd.ts"
+    }
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@agent-passport/contracts": "*",
-    "@agent-passport/core": "*",
-    "ai": "^7.1.5",
     "zod": "^3.24.2"
   },
+  "peerDependencies": {
+    "ai": "^7.0.0"
+  },
+  "peerDependenciesMeta": {
+    "ai": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "ai": "^7.1.5",
     "typescript": "^5.8.0"
   }
 }

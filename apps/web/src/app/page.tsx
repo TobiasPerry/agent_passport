@@ -44,14 +44,15 @@ export default function MissionControlPage() {
   const [developerMode, setDeveloperMode] = useState(true);
   const [signedInPrincipal, setSignedInPrincipal] =
     useState<SignedInPrincipal | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
 
   useEffect(() => {
     fetch("/api/session", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { signed_in?: boolean; principal?: SignedInPrincipal | null } | null) => {
-        // The cookie is there (middleware checked) but the key may no longer be valid.
+        // The cookie is there (middleware checked) but the key/session may no longer be valid.
         if (data && !data.signed_in) {
-          window.location.replace("/login");
+          setAuthRequired(true);
           return;
         }
         setSignedInPrincipal(data?.principal ?? null);
@@ -123,8 +124,13 @@ export default function MissionControlPage() {
 
   const refreshState = useCallback(async () => {
     const res = await fetch("/api/state", { cache: "no-store" });
+    if (res.status === 401) {
+      setAuthRequired(true);
+      return;
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const snapshot = (await res.json()) as SystemStateSnapshot;
+    setAuthRequired(false);
     setState(snapshot);
   }, []);
 
@@ -132,14 +138,24 @@ export default function MissionControlPage() {
   useEffect(() => {
     let mounted = true;
     let consecutiveFailures = 0;
+    let interval: ReturnType<typeof setInterval> | undefined;
 
     const loadState = async () => {
       try {
         const res = await fetch("/api/state", { cache: "no-store" });
+        if (res.status === 401) {
+          if (mounted) {
+            consecutiveFailures = 0;
+            setAuthRequired(true);
+            if (interval) clearInterval(interval);
+          }
+          return;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const snapshot = (await res.json()) as SystemStateSnapshot;
         if (mounted) {
           consecutiveFailures = 0;
+          setAuthRequired(false);
           setState(snapshot);
         }
       } catch (err) {
@@ -154,10 +170,10 @@ export default function MissionControlPage() {
     };
 
     void loadState();
-    const interval = setInterval(() => void loadState(), 1500);
+    interval = setInterval(() => void loadState(), 1500);
     return () => {
       mounted = false;
-      clearInterval(interval);
+      if (interval) clearInterval(interval);
     };
   }, [showBanner]);
 
@@ -484,6 +500,32 @@ export default function MissionControlPage() {
     : null;
   const topLevelAgentCount = state.agents.filter((a) => !a.is_sub_agent).length;
   const showDemoBar = developerMode && section !== "connect";
+
+  if (authRequired) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-canvas px-6 text-ink">
+        <div className="flex w-full max-w-[420px] flex-col gap-6 rounded-[16px] border border-line bg-canvas p-8">
+          <div className="flex flex-col gap-2">
+            <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">
+              Agent Passport · Mission Control
+            </span>
+            <h1 className="text-[28px] font-semibold leading-[1.15] tracking-[-0.03em]">
+              Sign in required
+            </h1>
+            <p className="text-[14px] leading-6 text-muted">
+              Mission Control protects live agent passports, vault settings, and audit traces behind human authentication.
+            </p>
+          </div>
+          <a
+            href="/login"
+            className="flex h-[46px] items-center justify-center rounded-[10px] bg-ink px-5 text-[15px] font-semibold text-on-ink hover:bg-ink-2"
+          >
+            Sign in to Mission Control →
+          </a>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-canvas text-ink">

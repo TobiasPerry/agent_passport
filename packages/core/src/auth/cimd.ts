@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 import dns from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import {
   CimdMetadataSchema,
@@ -29,6 +31,11 @@ export interface CimdResolveOptions {
   fetchImpl?: typeof fetch;
   /** Skip DNS lookup (only for deterministic unit tests with custom fetch). */
   skipDnsLookup?: boolean;
+}
+
+export interface ResolvedIp {
+  address: string;
+  family: 4 | 6;
 }
 
 export interface ResolvedCimd {
@@ -184,12 +191,17 @@ export function isPrivateOrReservedIp(ip: string): boolean {
 
 /**
  * Validates a CIMD URL (or JWKS URL) against OAuth CIMD rules and SSRF rules.
+ * Returns pre-validated `resolvedIps` so callers can pin outbound sockets via `pinnedFetch`
+ * and eliminate DNS-rebinding TOCTOU vulnerabilities.
  */
 export async function validateCimdUrl(
   rawUrl: string,
   options: CimdResolveOptions = {},
   requireNonRootPath = true
-): Promise<{ ok: true; url: URL; domain: string } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; url: URL; domain: string; resolvedIps?: ResolvedIp[] }
+  | { ok: false; error: string }
+> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -228,14 +240,17 @@ export async function validateCimdUrl(
     }
   }
 
+  let resolvedIps: ResolvedIp[] | undefined;
   const bareHost = parsed.hostname.replace(/^\[|\]$/g, "");
-  if (net.isIP(bareHost)) {
+  const ipFamily = net.isIP(bareHost);
+  if (ipFamily === 4 || ipFamily === 6) {
     if (!(allowLocal && isLocal) && isPrivateOrReservedIp(bareHost)) {
       return {
         ok: false,
         error: `SSRF blocked: CIMD URL targets private/reserved IP '${bareHost}'`,
       };
     }
+    resolvedIps = [{ address: bareHost, family: ipFamily }];
   } else if (!options.skipDnsLookup && !(allowLocal && isLocal)) {
     try {
       const addresses = await dns.lookup(bareHost, { all: true });
@@ -245,6 +260,7 @@ export async function validateCimdUrl(
           error: `DNS lookup returned no addresses for '${bareHost}'`,
         };
       }
+      const validated: ResolvedIp[] = [];
       for (const addr of addresses) {
         if (isPrivateOrReservedIp(addr.address)) {
           return {
@@ -252,7 +268,10 @@ export async function validateCimdUrl(
             error: `SSRF blocked: '${bareHost}' resolved to private/reserved IP '${addr.address}'`,
           };
         }
+        const fam = addr.family === 6 ? 6 : 4;
+        validated.push({ address: addr.address, family: fam });
       }
+      resolvedIps = validated;
     } catch (err) {
       const msg = err instanceof Error ? err.message : "DNS resolution failed";
       return {
@@ -262,7 +281,281 @@ export async function validateCimdUrl(
     }
   }
 
-  return { ok: true, url: parsed, domain: parsed.host };
+  return {
+    ok: true,
+    url: parsed,
+    domain: parsed.host,
+    ...(resolvedIps ? { resolvedIps } : {}),
+  };
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function isAbortErrorReason(reason: unknown): Error {
+  if (reason instanceof Error) return reason;
+  return new DOMException(
+    typeof reason === "string" && reason ? reason : "The operation was aborted.",
+    "AbortError"
+  );
+}
+
+/**
+ * DNS-pinning `fetch`-compatible helper built directly on Node's `node:http` & `node:https`.
+ * Forces the underlying socket `lookup` callback to return ONLY pre-validated IP addresses,
+ * sets TLS SNI `servername` and HTTP `Host` header, refuses redirects when `redirect: "error"`,
+ * and enforces cancellation/timeouts via `AbortSignal` across both connection and body streaming.
+ */
+export async function pinnedFetch(
+  url: string,
+  init: RequestInit & { signal?: AbortSignal } = {},
+  resolvedIps?: ResolvedIp[]
+): Promise<Response> {
+  if (!resolvedIps || resolvedIps.length === 0) {
+    return fetch(url, init);
+  }
+
+  const parsed = new URL(url);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new TypeError(`Unsupported protocol '${parsed.protocol}' in pinnedFetch`);
+  }
+
+  const signal = init.signal ?? undefined;
+  if (signal?.aborted) {
+    throw isAbortErrorReason(signal.reason);
+  }
+
+  const reqHeaders = new Headers(init.headers);
+  const nodeHeaders: Record<string, string> = {};
+  reqHeaders.forEach((value, key) => {
+    nodeHeaders[key] = value;
+  });
+  if (!reqHeaders.has("host")) {
+    nodeHeaders["host"] = parsed.host;
+  }
+
+  let bodyBuf: Buffer | undefined;
+  if (init.body !== undefined && init.body !== null) {
+    if (typeof init.body === "string") {
+      bodyBuf = Buffer.from(init.body, "utf8");
+    } else if (Buffer.isBuffer(init.body)) {
+      bodyBuf = init.body;
+    } else if (init.body instanceof Uint8Array) {
+      bodyBuf = Buffer.from(
+        init.body.buffer,
+        init.body.byteOffset,
+        init.body.byteLength
+      );
+    } else if (init.body instanceof ArrayBuffer) {
+      bodyBuf = Buffer.from(init.body);
+    } else if (init.body instanceof URLSearchParams) {
+      bodyBuf = Buffer.from(init.body.toString(), "utf8");
+    } else {
+      throw new TypeError("pinnedFetch does not support this RequestInit.body type");
+    }
+    if (bodyBuf && !reqHeaders.has("content-length")) {
+      nodeHeaders["content-length"] = String(bodyBuf.byteLength);
+    }
+  }
+
+  const pinnedList = resolvedIps.map((ip) => ({
+    address: ip.address,
+    family: ip.family,
+  }));
+  const primary = pinnedList[0];
+
+  const customLookup: NonNullable<http.RequestOptions["lookup"]> = (
+    _hostname,
+    lookupOpts,
+    cb
+  ) => {
+    const callback = typeof lookupOpts === "function" ? lookupOpts : cb;
+    const opts =
+      typeof lookupOpts === "object" && lookupOpts !== null ? lookupOpts : {};
+    if (opts.all) {
+      (
+        callback as (
+          err: NodeJS.ErrnoException | null,
+          addresses: Array<{ address: string; family: number }>
+        ) => void
+      )(null, pinnedList);
+    } else {
+      (
+        callback as (
+          err: NodeJS.ErrnoException | null,
+          address: string,
+          family: number
+        ) => void
+      )(null, primary.address, primary.family);
+    }
+  };
+
+  const bareHostname = parsed.hostname.replace(/^\[|\]$/g, "");
+  const isHttps = parsed.protocol === "https:";
+  const port = parsed.port ? Number(parsed.port) : isHttps ? 443 : 80;
+  const path = `${parsed.pathname || "/"}${parsed.search}`;
+
+  return new Promise<Response>((resolve, reject) => {
+    let settled = false;
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanupReqAbort();
+      reject(err);
+    };
+
+    const baseOpts: http.RequestOptions = {
+      protocol: parsed.protocol,
+      hostname: bareHostname,
+      port,
+      path,
+      method: (init.method ?? "GET").toUpperCase(),
+      headers: nodeHeaders,
+      lookup: customLookup,
+      agent: false,
+    };
+
+    const req = isHttps
+      ? https.request({
+          ...baseOpts,
+          ...(net.isIP(bareHostname) ? {} : { servername: bareHostname }),
+        })
+      : http.request(baseOpts);
+
+    const onReqAbort = () => {
+      const reason = isAbortErrorReason(signal?.reason);
+      req.destroy(reason);
+      fail(reason);
+    };
+
+    const cleanupReqAbort = () => {
+      signal?.removeEventListener("abort", onReqAbort);
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", onReqAbort, { once: true });
+    }
+
+    req.on("error", (err) => {
+      fail(err);
+    });
+
+    req.on("response", (res) => {
+      if (settled) {
+        res.destroy();
+        return;
+      }
+
+      const status = res.statusCode ?? 500;
+      if (init.redirect === "error" && REDIRECT_STATUSES.has(status)) {
+        res.destroy();
+        fail(
+          new TypeError(
+            `Redirect blocked (HTTP ${status}) while fetching '${url}'`
+          )
+        );
+        return;
+      }
+
+      const resHeaders = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) {
+        if (v === undefined) continue;
+        if (Array.isArray(v)) {
+          for (const item of v) resHeaders.append(k, item);
+        } else {
+          resHeaders.set(k, v);
+        }
+      }
+
+      settled = true;
+      cleanupReqAbort();
+
+      if (status === 204 || status === 205 || status === 304) {
+        res.resume();
+        resolve(
+          new Response(null, {
+            status,
+            statusText: res.statusMessage ?? "",
+            headers: resHeaders,
+          })
+        );
+        return;
+      }
+
+      let bodyCleanup = () => {};
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const onData = (chunk: Buffer | string) => {
+            const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+            controller.enqueue(
+              new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+            );
+          };
+          const onEnd = () => {
+            bodyCleanup();
+            try {
+              controller.close();
+            } catch {
+              // stream already closed or errored
+            }
+          };
+          const onError = (err: Error) => {
+            bodyCleanup();
+            try {
+              controller.error(err);
+            } catch {
+              // stream already closed or errored
+            }
+          };
+          const onBodyAbort = () => {
+            const reason = isAbortErrorReason(signal?.reason);
+            res.destroy(reason);
+            try {
+              controller.error(reason);
+            } catch {
+              // stream already closed or errored
+            }
+          };
+
+          bodyCleanup = () => {
+            signal?.removeEventListener("abort", onBodyAbort);
+            res.off("data", onData);
+            res.off("end", onEnd);
+            res.off("error", onError);
+          };
+
+          if (signal) {
+            if (signal.aborted) {
+              onBodyAbort();
+              return;
+            }
+            signal.addEventListener("abort", onBodyAbort, { once: true });
+          }
+
+          res.on("data", onData);
+          res.once("end", onEnd);
+          res.once("error", onError);
+        },
+        cancel() {
+          bodyCleanup();
+          res.destroy();
+        },
+      });
+
+      resolve(
+        new Response(stream, {
+          status,
+          statusText: res.statusMessage ?? "",
+          headers: resHeaders,
+        })
+      );
+    });
+
+    if (bodyBuf && bodyBuf.byteLength > 0) {
+      req.end(bodyBuf);
+    } else {
+      req.end();
+    }
+  });
 }
 
 function parseCacheTtlMs(cacheControl: string | null): number {
@@ -310,10 +603,10 @@ async function readBoundedText(res: Response, maxBytes: number): Promise<string>
 
 async function safeFetchJson(
   url: string,
-  options: CimdResolveOptions
+  options: CimdResolveOptions,
+  resolvedIps?: ResolvedIp[]
 ): Promise<{ data: unknown; ttlMs: number }> {
-  const fetcher = options.fetchImpl ?? fetch;
-  const res = await fetcher(url, {
+  const reqInit: RequestInit & { signal?: AbortSignal } = {
     method: "GET",
     headers: {
       Accept: "application/json",
@@ -321,7 +614,13 @@ async function safeFetchJson(
     },
     redirect: "error",
     signal: AbortSignal.timeout(CIMD_TIMEOUT_MS),
-  });
+  };
+
+  const res = options.fetchImpl
+    ? await options.fetchImpl(url, reqInit)
+    : resolvedIps && resolvedIps.length > 0
+      ? await pinnedFetch(url, reqInit, resolvedIps)
+      : await fetch(url, reqInit);
 
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} fetching '${url}'`);
@@ -388,7 +687,11 @@ export async function resolveCimdDocument(
     }
   }
 
-  const { data, ttlMs } = await safeFetchJson(clientId, options);
+  const { data, ttlMs } = await safeFetchJson(
+    clientId,
+    options,
+    check.resolvedIps
+  );
   const parsed = CimdMetadataSchema.safeParse(data);
   if (!parsed.success) {
     throw new Error(
@@ -419,7 +722,11 @@ export async function resolveCimdDocument(
     if (!jwksCheck.ok) {
       throw new Error(`Invalid CIMD jwks_uri: ${jwksCheck.error}`);
     }
-    const { data: jwksData } = await safeFetchJson(metadata.jwks_uri, options);
+    const { data: jwksData } = await safeFetchJson(
+      metadata.jwks_uri,
+      options,
+      jwksCheck.resolvedIps
+    );
     if (
       !jwksData ||
       typeof jwksData !== "object" ||

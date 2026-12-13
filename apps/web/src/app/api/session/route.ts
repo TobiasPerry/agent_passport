@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { identifyHuman } from "@agent-passport/core/auth/identify";
 import { getHuman } from "@agent-passport/core/store";
-import { COOKIE, signedIn } from "@/lib/session";
+import { COOKIE, SSO_COOKIE, signedIn } from "@/lib/session";
 
 // OWNED BY: DEV 2. The form at /login posts here. An empty key signs out.
 export const runtime = "nodejs";
@@ -40,19 +40,28 @@ export async function POST(request: Request) {
     path: "/",
     maxAge: person ? 12 * 3600 : 0,
   });
+  if (!person) {
+    res.cookies.set(SSO_COOKIE, "", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 0,
+    });
+  }
   return res;
 }
 
 /** Only a path on this site, so the login form can't be used to send someone elsewhere. */
 function safeNext(value: FormDataEntryValue | null): string {
   const next = typeof value === "string" ? value : "";
-  return next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") && !next.startsWith("/login") ? next : "/";
+  return next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") && !next.startsWith("/login") ? next : "/app";
 }
 
 function loginUrl(next: string, wrong: boolean): string {
   const params = new URLSearchParams();
   if (wrong) params.set("wrong", "1");
-  if (next !== "/") params.set("next", next);
+  if (next !== "/app") params.set("next", next);
   const query = params.toString();
   return query ? `/login?${query}` : "/login";
 }

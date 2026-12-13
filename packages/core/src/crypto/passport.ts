@@ -225,15 +225,20 @@ export function verifyPassportChain(
         );
       }
 
-      // 2b. Verify child signature against parent's subject_pubkey
+      // 2b. Verify child signature: either signed directly by parent's subject_pubkey,
+      // or Authority-countersigned (`issuer_id: "root:..."`) for client-held parent keys
+      // whose Ed25519 delegation request was verified at issuance time.
+      const signerPubkey = current.issuer_id.startsWith("root:")
+        ? rootPubkey
+        : parent.subject_pubkey;
       const sigOk = verifyEd25519(
         canonicalPassportBytes(current),
         current.signature,
-        parent.subject_pubkey
+        signerPubkey
       );
       if (!sigOk) {
         reasons.push(
-          `Invalid Ed25519 signature on '${current.passport_id}' by parent '${parent.passport_id}'`
+          `Invalid Ed25519 signature on '${current.passport_id}' by ${current.issuer_id.startsWith("root:") ? "root authority" : `parent '${parent.passport_id}'`}`
         );
       }
 
