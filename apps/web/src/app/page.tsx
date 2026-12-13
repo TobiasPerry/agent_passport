@@ -1,95 +1,630 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import type { SystemStateSnapshot } from "@agent-passport/contracts";
-import { MOCK_SYSTEM_STATE } from "@/lib/mockState";
+import { useCallback, useEffect, useState } from "react";
+import { AlertCircle, CheckCircle2, X } from "lucide-react";
+import type {
+  AgentPassport,
+  AgentProfile,
+  CapabilityScope,
+  DemoRunInput,
+  DemoScenario,
+  SystemStateSnapshot,
+  VaultUpdateInput,
+} from "@agent-passport/contracts";
+import { AgentDetail } from "@/components/agents/AgentDetail";
+import { ApprovalsView } from "@/components/approvals/ApprovalsView";
+import { ConnectFlow } from "@/components/connect/ConnectFlow";
+import { DelegationTree } from "@/components/DelegationTree";
+import { DemoBar } from "@/components/DemoBar";
+import { MobileNav, Sidebar, type ShellSection } from "@/components/shell/Sidebar";
+import { PassportInspectorModal } from "@/components/PassportInspectorModal";
+import { PolicyEditorModal } from "@/components/PolicyEditorModal";
+import { TraceWaterfall } from "@/components/TraceWaterfall";
+import { AgentsView, VaultView } from "@/components/VaultAgentsPanel";
+import {
+  MOCK_SYSTEM_STATE,
+  createEmptyMockState,
+  simulateMockApproval,
+  simulateMockDemoScenario,
+  simulateMockRevoke,
+  simulateMockVaultUpdate,
+} from "@/lib/mockState";
 
 // OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
-// Flip to `false` once Dev 1 & Dev 2 APIs are merged to run live against /api/state.
+// Flip to `true` for 100% offline/local mock preview without backend routes.
+// Keep `false` to hydrate live from GET /api/state (1500ms polling).
 const USE_MOCK_STATE = false;
 
+interface BannerMessage {
+  kind: "error" | "info";
+  text: string;
+  actionLabel?: string;
+  actionSection?: ShellSection;
+}
+
 export default function MissionControlPage() {
-  const [state, setState] = useState<SystemStateSnapshot>(MOCK_SYSTEM_STATE);
+  const [section, setSection] = useState<ShellSection>("passports");
+  const [openAgentId, setOpenAgentId] = useState<string | null>(null);
+  const [developerMode, setDeveloperMode] = useState(true);
+
+  // Developer mode (demo strip, test check-ins) is remembered per browser.
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("agent-passport:developer-mode");
+      if (saved !== null) setDeveloperMode(saved === "1");
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
+  const toggleDeveloperMode = useCallback(() => {
+    setDeveloperMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("agent-passport:developer-mode", next ? "1" : "0");
+      } catch {
+        /* storage unavailable */
+      }
+      return next;
+    });
+  }, []);
+  const [state, setState] = useState<SystemStateSnapshot>(() =>
+    USE_MOCK_STATE ? MOCK_SYSTEM_STATE : createEmptyMockState()
+  );
+  const [activeScenario, setActiveScenario] = useState<DemoScenario | null>(null);
+  const [runningScenario, setRunningScenario] = useState<DemoScenario | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const [updatingVault, setUpdatingVault] = useState(false);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [resolvingTraceId, setResolvingTraceId] = useState<string | null>(null);
+
+  const [inspectedPassportId, setInspectedPassportId] = useState<string | null>(
+    null
+  );
+  const [policyModal, setPolicyModal] = useState<{
+    mode: "agent" | "full" | null;
+    agentId: string | null;
+  }>({ mode: null, agentId: null });
+
+  const [banner, setBanner] = useState<BannerMessage | null>(null);
+
+  const showBanner = useCallback(
+    (
+      kind: "error" | "info",
+      text: string,
+      action?: { label: string; section: ShellSection }
+    ) => {
+      setBanner({
+        kind,
+        text,
+        actionLabel: action?.label,
+        actionSection: action?.section,
+      });
+    },
+    []
+  );
 
   useEffect(() => {
-    if (USE_MOCK_STATE) return;
-    let active = true;
+    if (!banner) return;
+    const timeout = setTimeout(() => setBanner(null), 5500);
+    return () => clearTimeout(timeout);
+  }, [banner]);
 
-    const load = async () => {
+  // Live 1500ms polling against GET /api/state
+  useEffect(() => {
+    if (USE_MOCK_STATE) return;
+    let mounted = true;
+    let consecutiveFailures = 0;
+
+    const loadState = async () => {
       try {
         const res = await fetch("/api/state", { cache: "no-store" });
-        if (res.ok && active) {
-          setState(await res.json());
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
         }
-      } catch {
-        // Silent retry on next poll
+        const snapshot = (await res.json()) as SystemStateSnapshot;
+        if (mounted) {
+          consecutiveFailures = 0;
+          setState(snapshot);
+        }
+      } catch (err) {
+        consecutiveFailures += 1;
+        if (mounted && consecutiveFailures === 3) {
+          showBanner(
+            "error",
+            `Unable to reach /api/state (${err instanceof Error ? err.message : "network error"}). Retrying automatically.`
+          );
+        }
       }
     };
 
-    load();
-    const timer = setInterval(load, 1500);
+    loadState();
+    const interval = setInterval(loadState, 1500);
     return () => {
-      active = false;
-      clearInterval(timer);
+      mounted = false;
+      clearInterval(interval);
     };
+  }, [showBanner]);
+
+  const handleRunScenario = useCallback(
+    async (input: DemoRunInput) => {
+      setRunningScenario(input.scenario);
+      try {
+        const isActivityScenario =
+          input.scenario === "3_escalation" ||
+          input.scenario === "5_kill_switch" ||
+          input.scenario === "custom";
+
+        if (USE_MOCK_STATE) {
+          const result = simulateMockDemoScenario(state, input);
+          setState(result.state);
+          setActiveScenario(input.scenario);
+          if (section === "vault" || section === "agents") {
+            setSection(isActivityScenario ? "activity" : "passports");
+          }
+          showBanner("info", result.summary, {
+            label:
+              section === "activity" ? "View Passports" : "View Activity",
+            section: section === "activity" ? "passports" : "activity",
+          });
+          return;
+        }
+
+        const res = await fetch("/api/demo/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `Scenario failed (HTTP ${res.status})`);
+        }
+        if (data.state) {
+          setState(data.state as SystemStateSnapshot);
+        }
+        setActiveScenario(input.scenario);
+        if (section === "vault" || section === "agents") {
+          setSection(isActivityScenario ? "activity" : "passports");
+        }
+        if (data.summary) {
+          showBanner("info", data.summary, {
+            label:
+              section === "activity" ? "View Passports" : "View Activity",
+            section: section === "activity" ? "passports" : "activity",
+          });
+        }
+      } catch (err) {
+        showBanner(
+          "error",
+          err instanceof Error ? err.message : "Failed to run scenario"
+        );
+      } finally {
+        setRunningScenario(null);
+      }
+    },
+    [state, section, showBanner]
+  );
+
+  const handleReset = useCallback(async () => {
+    setResetting(true);
+    try {
+      if (USE_MOCK_STATE) {
+        setState(createEmptyMockState());
+        setActiveScenario(null);
+        setInspectedPassportId(null);
+        showBanner("info", "All passes cleared");
+        return;
+      }
+
+      const res = await fetch("/api/demo/reset", { method: "POST" });
+      if (!res.ok) {
+        throw new Error(`Reset failed (HTTP ${res.status})`);
+      }
+      const nextState = (await res.json()) as SystemStateSnapshot;
+      setState(nextState);
+      setActiveScenario(null);
+      setInspectedPassportId(null);
+      showBanner("info", "All passes cleared");
+    } catch (err) {
+      showBanner(
+        "error",
+        err instanceof Error ? err.message : "Failed to reset demo state"
+      );
+    } finally {
+      setResetting(false);
+    }
+  }, [showBanner]);
+
+  const handleUpdateVault = useCallback(
+    async (payload: VaultUpdateInput) => {
+      setUpdatingVault(true);
+      try {
+        if (USE_MOCK_STATE) {
+          setState((prev) => simulateMockVaultUpdate(prev, payload));
+          showBanner(
+            "info",
+            payload.update_ceiling
+              ? `Updated limits for ${payload.update_ceiling.agent_id}`
+              : "Vault settings saved"
+          );
+          return;
+        }
+
+        const res = await fetch("/api/vault", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `Vault update failed (HTTP ${res.status})`);
+        }
+        setState(data as SystemStateSnapshot);
+        showBanner(
+          "info",
+          payload.update_ceiling
+            ? `Saved limits for ${payload.update_ceiling.agent_id}`
+            : "Vault settings saved"
+        );
+      } catch (err) {
+        showBanner(
+          "error",
+          err instanceof Error ? err.message : "Failed to update vault"
+        );
+      } finally {
+        setUpdatingVault(false);
+      }
+    },
+    [showBanner]
+  );
+
+  const handleSaveCeiling = useCallback(
+    async (agentId: string, ceilingScope: CapabilityScope) => {
+      await handleUpdateVault({
+        update_ceiling: {
+          agent_id: agentId,
+          ceiling_scope: ceilingScope,
+        },
+      });
+    },
+    [handleUpdateVault]
+  );
+
+  const handleRevoke = useCallback(
+    async (passportId: string) => {
+      setRevokingId(passportId);
+      try {
+        if (USE_MOCK_STATE) {
+          const result = simulateMockRevoke(state, passportId);
+          setState(result.state);
+          showBanner("info", result.summary, {
+            label: "View Activity",
+            section: "activity",
+          });
+          return;
+        }
+
+        const res = await fetch(
+          `/api/passports/${encodeURIComponent(passportId)}/revoke`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reason: "Manual Kill Switch" }),
+          }
+        );
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `Freeze failed (HTTP ${res.status})`);
+        }
+        if (data.state) {
+          setState(data.state as SystemStateSnapshot);
+        }
+        const count = Array.isArray(data.revoked_ids) ? data.revoked_ids.length : 1;
+        showBanner("info", `Frozen: deactivated ${count} passport(s)`, {
+          label: "View Activity",
+          section: "activity",
+        });
+      } catch (err) {
+        showBanner(
+          "error",
+          err instanceof Error ? err.message : "Failed to freeze passport"
+        );
+      } finally {
+        setRevokingId(null);
+      }
+    },
+    [state, showBanner]
+  );
+
+  const handleResolveApproval = useCallback(
+    async (traceId: string, decision: "APPROVE" | "REJECT") => {
+      setResolvingTraceId(traceId);
+      try {
+        if (USE_MOCK_STATE) {
+          const result = simulateMockApproval(state, traceId, decision);
+          setState(result.state);
+          showBanner("info", result.summary);
+          return;
+        }
+
+        const res = await fetch(
+          `/api/approvals/${encodeURIComponent(traceId)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ decision }),
+          }
+        );
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `Approval failed (HTTP ${res.status})`);
+        }
+        if (data.state) {
+          setState(data.state as SystemStateSnapshot);
+        }
+        showBanner(
+          "info",
+          decision === "APPROVE"
+            ? "Approved and executed safely via your Vault"
+            : "Request declined"
+        );
+      } catch (err) {
+        showBanner(
+          "error",
+          err instanceof Error ? err.message : "Failed to resolve approval"
+        );
+      } finally {
+        setResolvingTraceId(null);
+      }
+    },
+    [state, showBanner]
+  );
+
+  // An agent "checks in" by requesting its first passport (same call a real agent makes).
+  const handleSendTestCheckIn = useCallback(
+    async (agentId: string) => {
+      try {
+        if (USE_MOCK_STATE) {
+          if (agentId !== "muse") {
+            showBanner("info", "Mock state can only simulate Muse checking in");
+            return;
+          }
+          const result = simulateMockDemoScenario(state, { scenario: "1_mint" });
+          setState(result.state);
+          return;
+        }
+        const res = await fetch("/api/passports/request", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          // Smallest real task: read-only repo access, short-lived. A greeting alone grants nothing.
+          body: JSON.stringify({
+            agent_id: agentId,
+            task: "Check in with Agent Passport: read the repository README",
+            ttl_seconds: 600,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Check-in failed (HTTP ${res.status})`);
+        const stateRes = await fetch("/api/state", { cache: "no-store" });
+        if (stateRes.ok) setState((await stateRes.json()) as SystemStateSnapshot);
+      } catch (err) {
+        showBanner("error", err instanceof Error ? err.message : "Check-in failed");
+      }
+    },
+    [state, showBanner]
+  );
+
+  const navigate = useCallback((next: ShellSection) => {
+    setSection(next);
+    if (next !== "agent") setOpenAgentId(null);
   }, []);
 
+  const openAgent = useCallback((agentId: string) => {
+    setOpenAgentId(agentId);
+    setSection("agent");
+  }, []);
+
+  const activePassportsCount = state.passports.filter(
+    (p) => p.status === "ACTIVE"
+  ).length;
+  const frozenPassportsCount = state.passports.filter(
+    (p) => p.status === "QUARANTINED" || p.status === "REVOKED"
+  ).length;
+  const pendingApprovalsCount = state.traces.filter(
+    (t) =>
+      t.status === "PENDING_APPROVAL" ||
+      state.pending_approval_trace_ids.includes(t.trace_id)
+  ).length;
+  const blockedTracesCount = state.traces.filter(
+    (t) => t.status === "BLOCKED"
+  ).length;
+
+  const inspectedPassport: AgentPassport | null = inspectedPassportId
+    ? state.passports.find((p) => p.passport_id === inspectedPassportId) ?? null
+    : null;
+
+  const editingAgent: AgentProfile | null = policyModal.agentId
+    ? state.agents.find((a) => a.agent_id === policyModal.agentId) ?? null
+    : null;
+
+  const openAgentProfile: AgentProfile | null = openAgentId
+    ? state.agents.find((a) => a.agent_id === openAgentId) ?? null
+    : null;
+  const topLevelAgentCount = state.agents.filter((a) => !a.is_sub_agent).length;
+  const showDemoBar = developerMode && section !== "connect";
+
   return (
-    <main className="mx-auto flex min-h-screen max-w-[1440px] flex-col gap-4 p-6">
-      <header className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900/70 px-5 py-4">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight text-white">
-            Agent Passport Authority
-          </h1>
-          <p className="text-xs text-zinc-400">
-            Principal: <span className="font-mono text-emerald-400">{state.root_principal}</span>{" "}
-            · Headless Authority + Mission Control
-          </p>
-        </div>
-        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-400">
-          Scaffold Ready — Dev 3 Mission Control
-        </span>
-      </header>
+    <div className="min-h-screen bg-canvas text-ink">
+      <Sidebar
+        active={section}
+        onNavigate={navigate}
+        pendingApprovals={pendingApprovalsCount}
+        agentCount={topLevelAgentCount}
+        developerMode={developerMode}
+        onToggleDeveloperMode={toggleDeveloperMode}
+        rootPrincipal={state.root_principal}
+        mockMode={state.vault.mock_mode || USE_MOCK_STATE}
+      />
+      <MobileNav active={section} onNavigate={navigate} pendingApprovals={pendingApprovalsCount} />
 
-      <section className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 lg:col-span-3">
-          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-            Access Keys Vault &amp; Agents ({state.agents.length})
-          </h2>
-          <p className="text-xs text-zinc-500">
-            TODO(dev3): Replace with VaultAgentsPanel.tsx
-          </p>
-          <ul className="mt-3 space-y-2">
-            {state.agents.map((a) => (
-              <li
-                key={a.agent_id}
-                className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5 text-xs"
+      {/* Status toast */}
+      {banner && (
+        <div
+          className={`pointer-events-none fixed right-5 z-40 max-w-md ${showDemoBar ? "bottom-20" : "bottom-5"}`}
+          role="status"
+        >
+          <div
+            className={`pointer-events-auto flex items-center gap-2.5 rounded-[12px] border px-3.5 py-2.5 text-[13px] shadow-[0_12px_32px_-12px_rgba(0,0,0,0.25)] ${
+              banner.kind === "error"
+                ? "border-block-line bg-block-soft text-block"
+                : "border-line bg-canvas text-ink"
+            }`}
+          >
+            {banner.kind === "error" ? (
+              <AlertCircle className="h-4 w-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            )}
+            <span className="line-clamp-3 leading-[1.4]" title={banner.text}>{banner.text}</span>
+            {banner.actionLabel && banner.actionSection && (
+              <button
+                type="button"
+                onClick={() => {
+                  navigate(banner.actionSection!);
+                  setBanner(null);
+                }}
+                className="ml-1 shrink-0 rounded-[7px] border border-line bg-canvas px-2 py-0.5 text-[12px] font-semibold hover:bg-surface"
               >
-                <div className="font-medium text-zinc-100">{a.display_name}</div>
-                <div className="font-mono text-[11px] text-zinc-500">{a.agent_id}</div>
-              </li>
-            ))}
-          </ul>
+                {banner.actionLabel}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              className="ml-1 shrink-0 text-muted hover:text-ink"
+              aria-label="Dismiss notification"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
+      )}
 
-        <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 lg:col-span-5">
-          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-            Delegation Tree ({state.passports.length} Passports)
-          </h2>
-          <p className="text-xs text-zinc-500">
-            TODO(dev3): Replace with DelegationTree.tsx + PassportInspectorModal.tsx
-          </p>
-        </div>
+      <main
+        className={`px-4 pt-8 md:ml-64 md:px-12 md:pt-10 lg:px-16 xl:px-20 ${showDemoBar ? "pb-28" : "pb-12"}`}
+      >
+        <div className="mx-auto w-full max-w-[1180px]">
+          {section === "passports" && (
+            <DelegationTree
+              rootPrincipal={state.root_principal}
+              rootPubkey={state.root_pubkey}
+              agents={state.agents}
+              passports={state.passports}
+              pendingApprovalsCount={pendingApprovalsCount}
+              revokingId={revokingId}
+              onInspect={(passport) => setInspectedPassportId(passport.passport_id)}
+              onRevoke={handleRevoke}
+              onQuickIssueMuse={() => handleRunScenario({ scenario: "1_mint" })}
+              onGoToActivity={() => navigate("approvals")}
+            />
+          )}
 
-        <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 lg:col-span-4">
-          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-            Live TRACES ({state.traces.length})
-          </h2>
-          <p className="text-xs text-zinc-500">
-            TODO(dev3): Replace with TraceWaterfall.tsx
-          </p>
+          {section === "approvals" && (
+            <ApprovalsView
+              traces={state.traces}
+              pendingTraceIds={state.pending_approval_trace_ids}
+              passports={state.passports}
+              agents={state.agents}
+              resolvingTraceId={resolvingTraceId}
+              revokingId={revokingId}
+              onResolve={handleResolveApproval}
+              onFreeze={handleRevoke}
+            />
+          )}
+
+          {section === "agents" && (
+            <AgentsView
+              agents={state.agents}
+              passports={state.passports}
+              onEditAgentPolicy={(agent) => setPolicyModal({ mode: "agent", agentId: agent.agent_id })}
+              onViewFullPolicyYaml={() => setPolicyModal({ mode: "full", agentId: null })}
+              onOpenConnectModal={() => navigate("connect")}
+              onGoToPassports={() => navigate("passports")}
+              onOpenAgent={openAgent}
+            />
+          )}
+
+          {section === "agent" && openAgentProfile && (
+            <AgentDetail
+              agent={openAgentProfile}
+              passports={state.passports}
+              revokingId={revokingId}
+              onBack={() => navigate("agents")}
+              onEditLimits={(agent) => setPolicyModal({ mode: "agent", agentId: agent.agent_id })}
+              onFreeze={handleRevoke}
+              onInspectPassport={(p) => setInspectedPassportId(p.passport_id)}
+            />
+          )}
+
+          {section === "vault" && (
+            <VaultView
+              vault={state.vault}
+              rootPrincipal={state.root_principal}
+              updatingVault={updatingVault}
+              onUpdateVault={handleUpdateVault}
+            />
+          )}
+
+          {section === "activity" && (
+            <TraceWaterfall
+              traces={state.traces}
+              pendingApprovalTraceIds={state.pending_approval_trace_ids}
+              resolvingTraceId={resolvingTraceId}
+              onResolveApproval={handleResolveApproval}
+            />
+          )}
+
+          {section === "connect" && (
+            <ConnectFlow
+              agents={state.agents}
+              passports={state.passports}
+              developerMode={developerMode}
+              onSaveCeiling={handleSaveCeiling}
+              onSendTestCheckIn={handleSendTestCheckIn}
+              onOpenAgent={openAgent}
+              onCancel={() => navigate("passports")}
+            />
+          )}
         </div>
-      </section>
-    </main>
+      </main>
+
+      {showDemoBar && (
+        <DemoBar
+          agents={state.agents}
+          passports={state.passports}
+          activeScenario={activeScenario}
+          runningScenario={runningScenario}
+          resetting={resetting}
+          onRunScenario={handleRunScenario}
+          onReset={handleReset}
+        />
+      )}
+
+      <PassportInspectorModal
+        passport={inspectedPassport}
+        allPassports={state.passports}
+        rootPrincipal={state.root_principal}
+        rootPubkey={state.root_pubkey}
+        onClose={() => setInspectedPassportId(null)}
+      />
+
+      <PolicyEditorModal
+        mode={policyModal.mode}
+        agent={editingAgent}
+        state={state}
+        saving={updatingVault}
+        onClose={() => setPolicyModal({ mode: null, agentId: null })}
+        onSaveCeiling={handleSaveCeiling}
+      />
+    </div>
   );
 }

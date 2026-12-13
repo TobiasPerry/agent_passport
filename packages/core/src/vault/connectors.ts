@@ -4,14 +4,17 @@ import type {
   Provider,
   RollbackResult,
 } from "@agent-passport/contracts";
+import { actionDef } from "../catalog";
 import {
   creditPagosBalance,
   debitPagosBalance,
   getActionJournalForPassports,
+  getServiceToken,
   getVaultSecrets,
   markJournalEntryRolledBack,
   recordActionJournal,
 } from "../store";
+import { RUN, UNDO, type Api } from "./actions";
 import { scanOutboundParams } from "./dlp";
 
 // ============================================================================
@@ -499,6 +502,83 @@ function executePagosPay(
   };
 }
 
+const BASE: Record<string, string> = {
+  github: GITHUB_API_BASE,
+  slack: "https://slack.com/api",
+  linear: "https://api.linear.app",
+  vercel: "https://api.vercel.com",
+};
+
+// Signed in to one service. The key stays in this closure.
+function signedIn(service: string, token: string): Api {
+  const headers =
+    service === "github"
+      ? githubHeaders(token)
+      : {
+          // Linear personal keys are sent without "Bearer".
+          Authorization: service === "linear" ? token : `Bearer ${token}`,
+          "Content-Type": "application/json; charset=utf-8",
+        };
+  return async (path, init) => {
+    const res = await fetch(BASE[service] + path, {
+      method: init?.method ?? "GET",
+      headers,
+      body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    const json = await res.json().catch(() => ({}));
+    // Slack and Linear report errors inside a 200.
+    const inner = service === "slack" && json.ok === false ? json.error : json.errors?.[0]?.message;
+    if (!res.ok || inner) {
+      const why = inner ?? json.error?.message ?? json.message ?? res.statusText;
+      throw new Error(`${service} error (${res.status}): ${why}`);
+    }
+    return json;
+  };
+}
+
+async function executeCatalogAction(
+  action: string,
+  resource: string,
+  params: Record<string, unknown>,
+  dryRun: boolean,
+  provenance?: VaultProvenance
+): Promise<ExecutionResult> {
+  const def = actionDef(action);
+  const run = Object.hasOwn(RUN, action) ? RUN[action] : undefined;
+  if (!def || !run) return { ok: false, summary: `Unsupported vault action '${action}'` };
+  const service = action.split(":")[0];
+  const target = service === "github" ? resource : resource.replace(`${service}:`, "");
+  if (service === "github" && !isValidGitHubRepo(target)) {
+    return { ok: false, summary: `Invalid GitHub repository resource '${resource}' (expected 'owner/repo')` };
+  }
+  if (dryRun) return { ok: true, summary: `[DRY-RUN] ${def.does(resource)}`, data: { mode: "dry_run" } };
+  const token = getServiceToken(service);
+  const journal = (mode: "mock" | "live", result: ExecutionResult) => {
+    if (provenance && def.kind !== "read") {
+      const id = result.data?.number ?? result.data?.id;
+      recordActionJournal({
+        timestamp: Date.now(),
+        passport_id: provenance.passport_id,
+        agent_id: provenance.agent_id,
+        provider: service,
+        action,
+        resource,
+        external_id: id === undefined ? undefined : String(id),
+        external_url: result.external_url,
+        mode,
+      });
+    }
+    return result;
+  };
+  if (!token) return journal("mock", { ok: true, summary: `[MOCK] ${def.does(resource)}`, data: { mode: "mock" } });
+  try {
+    return journal("live", await run(signedIn(service, token), target, params));
+  } catch (e) {
+    return { ok: false, summary: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 export async function executeVaultAction(input: {
   provider: Provider;
   action: string;
@@ -515,7 +595,7 @@ export async function executeVaultAction(input: {
   // Outbound DLP / secret exfiltration gate (runs BEFORE any external call or wallet debit)
   const dlp = scanOutboundParams(
     input.params ?? {},
-    secrets.github_token ? [secrets.github_token] : []
+    [secrets.github_token, ...Object.keys(BASE).map(getServiceToken)]
   );
   if (!dlp.ok) {
     const categories = Array.from(
@@ -570,10 +650,7 @@ export async function executeVaultAction(input: {
           },
         };
       default:
-        return {
-          ok: false,
-          summary: `Unsupported GitHub vault action '${input.action}'`,
-        };
+        return executeCatalogAction(input.action, repo, input.params ?? {}, dryRun, input.provenance);
     }
   }
 
@@ -593,10 +670,7 @@ export async function executeVaultAction(input: {
     };
   }
 
-  return {
-    ok: false,
-    summary: `Unsupported vault provider '${String(input.provider)}'`,
-  };
+  return executeCatalogAction(input.action, input.resource, input.params ?? {}, dryRun, input.provenance);
 }
 
 /**
@@ -691,7 +765,26 @@ export async function rollbackPassportActions(
           summary: `[MOCK] Closed GitHub issue #${entry.external_id} on ${entry.resource}`,
         });
       }
+      continue;
     }
+
+    const what = actionDef(entry.action)?.does(entry.resource) ?? entry.action;
+    let ok = false;
+    let summary = `Can't be undone automatically: ${what}`;
+    if (entry.mode === "mock") {
+      ok = true;
+      summary = `[MOCK] Undid: ${what}`;
+    } else if (UNDO[entry.action] && entry.external_id) {
+      try {
+        const api = signedIn(entry.provider, getServiceToken(entry.provider));
+        summary = await UNDO[entry.action](api, entry.resource, entry.external_id);
+        ok = true;
+      } catch (e) {
+        summary = `Failed to undo: ${what}. ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+    if (ok) markJournalEntryRolledBack(entry.entry_id);
+    results.push({ entry_id: entry.entry_id, action: entry.action, ok, summary });
   }
 
   return results;

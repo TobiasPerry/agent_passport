@@ -20,7 +20,7 @@ export async function POST(
     );
   }
 
-  const result = await resolveApprovalDecision(traceId, parsed.data.decision);
+  const result = await resolveApprovalDecision(traceId, parsed.data.decision, parsed.data.approver_id);
   return NextResponse.json({
     trace: result.trace,
     execution: result.execution,

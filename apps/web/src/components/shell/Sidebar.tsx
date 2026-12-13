@@ -1,0 +1,180 @@
+"use client";
+
+// OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
+import { Activity, BookOpen, Bot, Check, Code2, Globe, Lock, Plus } from "lucide-react";
+
+export type ShellSection =
+  | "passports"
+  | "approvals"
+  | "agents"
+  | "vault"
+  | "activity"
+  | "connect"
+  | "agent";
+
+interface SidebarProps {
+  active: ShellSection;
+  onNavigate: (section: ShellSection) => void;
+  pendingApprovals: number;
+  agentCount: number;
+  developerMode: boolean;
+  onToggleDeveloperMode: () => void;
+  rootPrincipal: string;
+  mockMode: boolean;
+}
+
+const NAV: { id: ShellSection; label: string; icon: typeof BookOpen }[] = [
+  { id: "passports", label: "Passports", icon: BookOpen },
+  { id: "approvals", label: "Approvals", icon: Check },
+  { id: "agents", label: "Agents", icon: Bot },
+  { id: "vault", label: "Vault", icon: Lock },
+  { id: "activity", label: "Activity", icon: Activity },
+];
+
+function principalLabel(rootPrincipal: string) {
+  const raw = rootPrincipal.replace(/^root:/, "") || "you";
+  const name = raw.charAt(0).toUpperCase() + raw.slice(1);
+  return { name, initials: name.slice(0, 2).toUpperCase() };
+}
+
+export function Sidebar({
+  active,
+  onNavigate,
+  pendingApprovals,
+  agentCount,
+  developerMode,
+  onToggleDeveloperMode,
+  rootPrincipal,
+  mockMode,
+}: SidebarProps) {
+  const who = principalLabel(rootPrincipal);
+  const inConnect = active === "connect";
+  const navActive: ShellSection = active === "agent" ? "agents" : active;
+
+  return (
+    <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col gap-7 border-r border-line bg-surface px-4 pb-5 pt-6 md:flex">
+      <div className="flex items-center gap-2.5 px-2">
+        <span className="flex h-[34px] w-7 items-center justify-center rounded-[5px] bg-ink">
+          <Globe className="h-4 w-4 text-on-ink" strokeWidth={1.4} />
+        </span>
+        <span className="text-[16px] font-semibold tracking-[-0.01em]">Agent Passport</span>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => onNavigate("connect")}
+        className={`flex h-[38px] items-center gap-2 rounded-[9px] px-3 text-[14px] font-semibold transition-colors ${
+          inConnect
+            ? "bg-ink text-on-ink"
+            : "border border-line bg-canvas text-ink hover:bg-surface-2"
+        }`}
+      >
+        <Plus className="h-4 w-4" strokeWidth={1.8} />
+        Connect an agent
+      </button>
+
+      <nav className="flex flex-col gap-0.5" aria-label="Main">
+        {NAV.map(({ id, label, icon: Icon }) => {
+          const isActive = navActive === id;
+          const badge =
+            id === "approvals" && pendingApprovals > 0 ? (
+              <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-ask px-1.5 text-[11px] font-semibold text-white">
+                {pendingApprovals}
+              </span>
+            ) : id === "agents" && agentCount > 0 ? (
+              <span className="ml-auto text-[12px] text-muted">{agentCount}</span>
+            ) : null;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onNavigate(id)}
+              aria-current={isActive ? "page" : undefined}
+              className={`flex h-9 items-center gap-2.5 rounded-[8px] px-2.5 text-[14px] transition-colors ${
+                isActive
+                  ? "bg-canvas font-semibold text-ink shadow-[0_0_0_1px_var(--color-line),0_1px_2px_rgba(0,0,0,0.04)]"
+                  : "font-medium text-muted hover:bg-surface-2 hover:text-ink"
+              }`}
+            >
+              <Icon className="h-[18px] w-[18px] shrink-0" strokeWidth={1.5} />
+              {label}
+              {badge}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="mt-auto flex flex-col gap-3.5">
+        {mockMode && (
+          <span className="mx-2.5 w-fit rounded-full border border-line bg-canvas px-2 py-0.5 font-mono text-[11px] uppercase tracking-[0.08em] text-muted">
+            Mock mode
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={onToggleDeveloperMode}
+          role="switch"
+          aria-checked={developerMode}
+          className="flex items-center gap-2.5 px-2.5 text-[13px] font-medium text-muted hover:text-ink"
+        >
+          <Code2 className="h-4 w-4" strokeWidth={1.5} />
+          Developer mode
+          <span
+            className={`ml-auto flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
+              developerMode ? "justify-end bg-ink" : "justify-start bg-line-strong"
+            }`}
+          >
+            <span className="h-3 w-3 rounded-full bg-white" />
+          </span>
+        </button>
+        <div className="flex items-center gap-2.5 border-t border-line px-2.5 pt-3">
+          <span className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-surface-2 text-[12px] font-semibold">
+            {who.initials}
+          </span>
+          <span className="flex flex-col">
+            <span className="text-[13px] font-semibold">{who.name}</span>
+            <span className="text-[12px] text-muted">Personal vault</span>
+          </span>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+/** Compact top bar + tab row for small screens, where the sidebar is hidden. */
+export function MobileNav({
+  active,
+  onNavigate,
+  pendingApprovals,
+}: Pick<SidebarProps, "active" | "onNavigate" | "pendingApprovals">) {
+  const navActive: ShellSection = active === "agent" ? "agents" : active;
+  return (
+    <div className="sticky top-0 z-30 border-b border-line bg-canvas/95 backdrop-blur md:hidden">
+      <div className="flex items-center justify-between px-4 py-3">
+        <span className="text-[15px] font-semibold">Agent Passport</span>
+        <button
+          type="button"
+          onClick={() => onNavigate("connect")}
+          className="flex h-8 items-center gap-1.5 rounded-[8px] bg-ink px-2.5 text-[13px] font-semibold text-on-ink"
+        >
+          <Plus className="h-3.5 w-3.5" /> Connect
+        </button>
+      </div>
+      <div className="flex gap-1 overflow-x-auto px-3 pb-2">
+        {NAV.map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => onNavigate(id)}
+            className={`shrink-0 rounded-full px-3 py-1 text-[13px] font-medium ${
+              navActive === id ? "bg-ink text-on-ink" : "text-muted"
+            }`}
+          >
+            {label}
+            {id === "approvals" && pendingApprovals > 0 ? ` · ${pendingApprovals}` : ""}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}

@@ -1,4 +1,4 @@
-import crypto from "node:crypto";
+import crypto, { createPrivateKey, createPublicKey } from "node:crypto";
 import type {
   ActionJournalEntry,
   AgentPassport,
@@ -149,6 +149,22 @@ declare global {
   var __agentPassportStore: InternalStore | undefined;
 }
 
+// Lets an external agent hold its own key: base64 PKCS8 DER, Ed25519.
+function keypairFromEnv(name: string) {
+  const privkey = process.env[name]?.trim();
+  if (!privkey) return undefined;
+  const key = crypto.createPrivateKey({
+    key: Buffer.from(privkey, "base64"),
+    format: "der",
+    type: "pkcs8",
+  });
+  const pubkey = crypto
+    .createPublicKey(key)
+    .export({ format: "der", type: "spki" })
+    .toString("base64");
+  return { pubkey, privkey };
+}
+
 function createDefaultHumans(): Map<string, HumanPrincipal> {
   return new Map<string, HumanPrincipal>([
     [
@@ -273,15 +289,30 @@ function createDefaultRoles(defaultRepo: string): Map<string, AgentRole> {
           "trace:read",
         ],
         ceiling_scope: {
-          providers: ["github", "pagos"],
+          providers: ["github", "slack", "linear", "vercel", "pagos"],
           actions: [
             "github:read_repo",
             "github:list_repos",
+            "github:list_files",
+            "github:read_file",
+            "github:list_issues",
             "github:create_issue",
+            "github:comment_issue",
+            "github:open_pr",
+            "slack:read_channel",
+            "slack:post_message",
+            "linear:list_tickets",
+            "linear:create_ticket",
+            "linear:comment_ticket",
+            "vercel:list_deploys",
+            "vercel:redeploy",
             "pagos:pay",
           ],
           allowed_resources: [
             defaultRepo,
+            "slack:#ops",
+            "linear:ENG",
+            "vercel:web",
             "vercel.com",
             "github.com",
             "attacker-vendor.xyz",
@@ -545,7 +576,7 @@ function createEmptyOAuthStore(): OAuthRuntimeStore {
 
 function createInitialStore(preserveToken?: string): InternalStore {
   const rootKeys = generateAgentKeypair();
-  const museKeys = generateAgentKeypair();
+  const museKeys = keypairFromEnv("MUSE_PRIVKEY") ?? generateAgentKeypair();
   const grokKeys = generateAgentKeypair();
   const duetKeys = generateAgentKeypair();
 
@@ -602,7 +633,13 @@ function createInitialStore(preserveToken?: string): InternalStore {
         auth_method: "ed25519",
         ceiling_scope: {
           providers: ["github", "pagos"],
-          actions: ["github:read_repo", "github:list_repos", "pagos:pay"],
+          actions: [
+            "github:read_repo",
+            "github:list_repos",
+            "github:list_files",
+            "github:read_file",
+            "pagos:pay",
+          ],
           allowed_resources: [defaultRepo, "delta.com", "openai.com", "vercel.com"],
           max_spend_cents: 30000,
           human_approval_above_cents: 15000,
@@ -624,7 +661,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
         auth_method: "ed25519",
         ceiling_scope: {
           providers: ["github"],
-          actions: ["github:read_repo", "github:list_repos"],
+          actions: ["github:read_repo", "github:list_repos", "github:list_files", "github:read_file"],
           allowed_resources: [defaultRepo],
           max_spend_cents: 0,
           max_delegation_depth: 0,
@@ -1483,6 +1520,10 @@ export function savePendingApproval(
   getStore().pendingApprovals.set(traceId, req);
 }
 
+export function getPendingApproval(traceId: string): ExecutionRequest | undefined {
+  return getStore().pendingApprovals.get(traceId);
+}
+
 export function popPendingApproval(
   traceId: string
 ): ExecutionRequest | undefined {
@@ -1564,6 +1605,18 @@ export function recordPassportUsage(
       ? s.passports.get(parentId)
       : undefined;
     current = current.parent_passport ?? storedParent;
+  }
+}
+
+/** Undoes recordPassportUsage when the action it reserved for failed. */
+export function releasePassportUsage(passport: AgentPassport, amountCents = 0): void {
+  const s = getStore();
+  for (let p: AgentPassport | undefined = passport; p; p = p.parent_passport) {
+    const u = s.passportUsage.get(p.passport_id);
+    if (u) {
+      u.calls = Math.max(0, u.calls - 1);
+      u.spent_cents = Math.max(0, u.spent_cents - amountCents);
+    }
   }
 }
 
@@ -1736,6 +1789,19 @@ export function getVaultSecrets(): {
     github_default_repo: v.github_default_repo,
     mock_mode: v.mock_mode,
   };
+}
+
+const TOKEN_ENV: Record<string, string> = {
+  slack: "SLACK_TOKEN",
+  linear: "LINEAR_API_KEY",
+  vercel: "VERCEL_TOKEN",
+};
+
+// Vault only. Empty means the service is simulated.
+export function getServiceToken(service: string): string {
+  const v = getStore().vault;
+  if (v.mock_mode) return "";
+  return service === "github" ? v.github_token : (process.env[TOKEN_ENV[service] ?? ""]?.trim() ?? "");
 }
 
 export function debitPagosBalance(amount_cents: number): {

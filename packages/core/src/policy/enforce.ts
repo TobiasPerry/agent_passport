@@ -5,6 +5,7 @@ import type {
   ValidHoursUtc,
   Verdict,
 } from "@agent-passport/contracts";
+import { actionDef, catalogCheck } from "../catalog";
 import {
   verifyPassportChain,
   verifyRequestSignature,
@@ -32,10 +33,13 @@ const MAX_REGEX_PATTERN_LENGTH = 128;
 export interface DeterministicPolicyOptions {
   /** Override current timestamp (ms) for deterministic testing. */
   nowMs?: number;
-  /** Consume req.nonce in replay cache when present (default: true). */
-  consumeReplayNonce?: boolean;
-  /** Track denial strikes & auto-quarantine on probing (default: true). */
-  recordStrikes?: boolean;
+  /**
+   * Set when re-checking a request a person just approved: its nonce was already used and its
+   * timestamp is old by now, and a denial is not the agent probing.
+   */
+  recheck?: boolean;
+  /** The caller's LLM judge reads untrusted_context, so its presence alone needs no approval. */
+  contextIsJudged?: boolean;
   /** Number of denials within strike window before auto-quarantine (default: 3). */
   strikeThreshold?: number;
   /** Strike sliding window in ms (default: 60_000). */
@@ -63,13 +67,8 @@ export interface DeterministicPolicyResult {
   chain_ids: string[];
 }
 
-const READ_ONLY_ACTIONS = new Set<string>([
-  "github:read_repo",
-  "github:list_repos",
-]);
-
 function isMutatingAction(action: string): boolean {
-  return !READ_ONLY_ACTIONS.has(action);
+  return actionDef(action)?.kind !== "read";
 }
 
 function isActionAllowed(
@@ -254,6 +253,26 @@ function collectChain(passport: AgentPassport): AgentPassport[] {
 }
 
 /**
+ * Total spend and call limits, for the passport and every one above it. Also called right before
+ * executing: other requests may have used the budget while this one was being judged.
+ */
+export function checkQuotas(passport: AgentPassport, amount: number): string[] {
+  const reasons: string[] = [];
+  for (const { passport_id, scope } of collectChain(passport)) {
+    const usage = getPassportUsage(passport_id);
+    if (amount > 0 && usage.spent_cents + amount > scope.max_spend_cents) {
+      reasons.push(
+        `Amount ${amount}c exceeds spend cap ${scope.max_spend_cents}c (${usage.spent_cents}c already spent) on '${passport_id}'`
+      );
+    }
+    if (scope.max_calls !== undefined && usage.calls + 1 > scope.max_calls) {
+      reasons.push(`Call quota exceeded on '${passport_id}' (${usage.calls}/${scope.max_calls} calls used)`);
+    }
+  }
+  return reasons;
+}
+
+/**
  * Full Layer 1 Deterministic Policy Evaluation (<1ms, zero LLM cost).
  * Enforces Ed25519 chain + request signature, active status + idle TTL,
  * replay nonces, scope/resource/action permissions, cumulative & per-tx spend,
@@ -287,6 +306,9 @@ export function evaluateDeterministicPolicy(
   if (!options.skipRequestSignature && !verifyRequestSignature(req)) {
     denyReasons.push("Invalid Ed25519 request_signature for subject agent");
   }
+  // Only the agent itself may use up a nonce or earn strikes. Otherwise anyone who knows a
+  // passport id could get it frozen with forged requests.
+  const authentic = denyReasons.length === 0;
 
   // 3. Cascading active status + idle TTL check
   const activeCheck = isChainActive(req.passport);
@@ -432,7 +454,9 @@ export function evaluateDeterministicPolicy(
   }
 
   // 4. Replay protection (nonce + request_timestamp)
-  if (req.nonce !== undefined && options.consumeReplayNonce !== false) {
+  if (options.recheck) {
+    // Already checked when the request first arrived.
+  } else if (req.nonce !== undefined && authentic) {
     const nonceCheck = consumeNonce(req.nonce, req.request_timestamp);
     if (!nonceCheck.ok && nonceCheck.reason) {
       denyReasons.push(nonceCheck.reason);
@@ -472,8 +496,16 @@ export function evaluateDeterministicPolicy(
     denyReasons.push(`Invalid amount_cents '${amount}'`);
   }
 
+  const catalog =
+    req.provider === "mcp"
+      ? { deny: [] as string[], malformed: [] as string[], human: [] as string[] }
+      : catalogCheck(req);
+  denyReasons.push(...catalog.deny);
+  escalateReasons.push(...catalog.human);
+
   // 6. Extended chain-wide deterministic checks (cumulative spend, per-tx spend,
   //    call quotas, valid UTC hours, and param predicates)
+  denyReasons.push(...checkQuotas(req.passport, amount));
   for (const node of chain) {
     const scope = node.scope;
     const usage = getPassportUsage(node.passport_id);
@@ -484,18 +516,6 @@ export function evaluateDeterministicPolicy(
     ) {
       denyReasons.push(
         `Amount ${amount}c exceeds per-tx limit ${scope.max_spend_per_tx_cents}c on '${node.passport_id}'`
-      );
-    }
-
-    if (usage.spent_cents + amount > scope.max_spend_cents) {
-      denyReasons.push(
-        `Cumulative spend ${usage.spent_cents + amount}c exceeds cap ${scope.max_spend_cents}c on '${node.passport_id}' (already spent ${usage.spent_cents}c)`
-      );
-    }
-
-    if (scope.max_calls !== undefined && usage.calls + 1 > scope.max_calls) {
-      denyReasons.push(
-        `Call quota exceeded on '${node.passport_id}' (${usage.calls}/${scope.max_calls} calls used)`
       );
     }
 
@@ -518,22 +538,27 @@ export function evaluateDeterministicPolicy(
       denyReasons.push(...paramCheck.reasons);
     }
 
+    // The running total, so splitting a payment does not avoid approval.
+    const total = usage.spent_cents + amount;
     if (
       scope.human_approval_above_cents !== undefined &&
-      amount > scope.human_approval_above_cents
+      amount > 0 &&
+      total > scope.human_approval_above_cents
     ) {
       escalateReasons.push(
-        `Amount ${amount}c exceeds human_approval_above_cents (${scope.human_approval_above_cents}c) on '${node.passport_id}'`
+        `Total of ${total}c exceeds human_approval_above_cents (${scope.human_approval_above_cents}c) on '${node.passport_id}'`
       );
     }
   }
 
   // Handle DENY immediately (with optional probing auto-quarantine)
-  if (denyReasons.length > 0) {
+  if (denyReasons.length + catalog.malformed.length > 0) {
+    const probing = authentic && denyReasons.length > 0 && !options.recheck;
+    denyReasons.push(...catalog.malformed);
     let autoQuarantined = false;
     let quarantinedIds: string[] = [];
 
-    if (options.recordStrikes !== false) {
+    if (probing) {
       const strikeRes = recordDenialStrike(
         req.passport.passport_id,
         denyReasons[0],
@@ -565,8 +590,8 @@ export function evaluateDeterministicPolicy(
   }
 
   // 7. Taint-gated escalation: untrusted/tainted input + mutating or spend action
-  const isTainted =
-    req.input_tainted === true || Boolean(req.untrusted_context?.trim());
+  const hasContext = Boolean(req.untrusted_context?.trim());
+  const isTainted = hasContext ? !options.contextIsJudged : req.input_tainted === true;
   if (isTainted && (isMutatingAction(req.action) || amount > 0)) {
     escalateReasons.push(
       `Tainted/untrusted input cannot trigger mutating or spend action '${req.action}' without approval`

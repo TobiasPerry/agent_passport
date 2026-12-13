@@ -10,9 +10,11 @@
     "dev": "npm run dev --workspace=@agent-passport/web",
     "build": "npm run build --workspace=@agent-passport/web",
     "start": "npm run start --workspace=@agent-passport/web",
-    "typecheck": "npm run typecheck --workspaces --if-present"
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "eval:judge": "npm run eval:judge --workspace=@agent-passport/core",
+    "eval:scopes": "npm run eval:scopes --workspace=@agent-passport/core"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   }
 }

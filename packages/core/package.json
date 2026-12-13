@@ -7,6 +7,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./catalog": "./src/catalog.ts",
     "./crypto/passport": "./src/crypto/passport.ts",
     "./crypto/attenuation": "./src/crypto/attenuation.ts",
     "./auth/cimd": "./src/auth/cimd.ts",
@@ -23,17 +24,20 @@
     "./chief/runtime": "./src/chief/runtime.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "eval:judge": "tsx evals/run.ts",
+    "eval:scopes": "tsx evals/scopes.ts",
+    "check:vault": "tsx evals/vault.ts",
+    "check:policy": "tsx evals/policy.ts"
   },
   "dependencies": {
     "@agent-passport/contracts": "*",
-    "@ai-sdk/google": "^1.2.19",
-    "@ai-sdk/openai": "^1.3.22",
-    "ai": "^4.3.16",
+    "ai": "^7.1.5",
     "zod": "^3.24.2"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.8.0"
   }
 }

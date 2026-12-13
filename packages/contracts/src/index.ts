@@ -6,7 +6,7 @@ import { z } from "zod";
 // Zero UI / Next.js dependencies — works headless in any JS/TS runtime.
 // ============================================================================
 
-export const ProviderSchema = z.enum(["github", "pagos", "mcp"]);
+export const ProviderSchema = z.string().min(1); // a service in packages/core/src/catalog.ts (or "mcp")
 export type Provider = z.infer<typeof ProviderSchema>;
 
 export const VerdictSchema = z.enum(["ALLOW", "ESCALATE", "DENY"]);
@@ -480,6 +480,7 @@ export type RevokeInput = z.infer<typeof RevokeInputSchema>;
 
 export const ApprovalDecisionInputSchema = z.object({
   decision: z.enum(["APPROVE", "REJECT"]),
+  approver_id: z.string().min(1).max(100).optional(), // who is voting, for passports with require_approvals
 });
 export type ApprovalDecisionInput = z.infer<typeof ApprovalDecisionInputSchema>;
 
