@@ -19,9 +19,11 @@
     "./policy/enforce": "./src/policy/enforce.ts",
     "./policy/passport-file": "./src/policy/passport-file.ts",
     "./store": "./src/store.ts",
+    "./storage": "./src/storage.ts",
     "./vault/connectors": "./src/vault/connectors.ts",
     "./vault/dlp": "./src/vault/dlp.ts",
     "./vault/mcp-upstream": "./src/vault/mcp-upstream.ts",
+    "./vault/upstream-oauth": "./src/vault/upstream-oauth.ts",
     "./chief/issuance": "./src/chief/issuance.ts",
     "./chief/runtime": "./src/chief/runtime.ts"
   },

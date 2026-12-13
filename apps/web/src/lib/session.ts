@@ -9,8 +9,16 @@ import { appendTrace } from "@agent-passport/core/store";
 
 export const COOKIE = "passport_key";
 
+/**
+ * Sign-in is only for a shared or hosted Authority. With HUMAN_KEYS empty on your own machine,
+ * whoever opens Mission Control is the owner. Same rule as LOGIN_REQUIRED in middleware.ts.
+ */
+export const loginRequired = () => Boolean(process.env.HUMAN_KEYS?.trim()) || process.env.NODE_ENV === "production";
+const OWNER: PrincipalIdentity = { principal_id: "human:tobias", principal_type: "human", auth_method: "human_session" };
+
 /** Browsers send the cookie set at /login. Scripts send `Authorization: Bearer <key>`. */
 export function signedIn(request: Request): PrincipalIdentity | undefined {
+  if (!loginRequired()) return OWNER;
   const bearer = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization")?.trim() ?? "")?.[1];
   const cookie = request.headers
     .get("cookie")

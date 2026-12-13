@@ -19,3 +19,6 @@ dist/
 # OS / Editor
 .DS_Store
 *.log
+
+# Local authority state (holds vault keys)
+.agent-passport/

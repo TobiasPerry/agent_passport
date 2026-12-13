@@ -320,7 +320,7 @@ export function PassportBookletView({
                 disabled={revokingId === passport.passport_id}
                 onClick={() => onRevoke(passport.passport_id, true)}
                 title="Revokes it and reverses what it did, where that is possible"
-                className="h-[42px] rounded-[10px] bg-block px-4 text-[14px] font-semibold text-white hover:opacity-90 disabled:opacity-60"
+                className="h-[42px] rounded-[10px] px-3 text-[14px] font-medium text-block hover:bg-block-soft disabled:opacity-60"
               >
                 Revoke &amp; undo actions
               </button>

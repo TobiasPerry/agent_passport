@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { identifyHuman } from "@agent-passport/core/auth/identify";
 import { getHuman } from "@agent-passport/core/store";
-import { COOKIE, signedIn } from "@/lib/session";
+import { COOKIE, loginRequired, signedIn } from "@/lib/session";
 
 // OWNED BY: DEV 2. The form at /login posts here. An empty key signs out.
 export const runtime = "nodejs";
@@ -19,6 +19,7 @@ export async function GET(request: Request) {
       principal_id: person.principal_id,
       display_name: profile?.display_name ?? person.principal_id,
       role_ids: profile?.role_ids ?? person.role_ids ?? [],
+      can_switch: loginRequired(),
     },
   });
 }

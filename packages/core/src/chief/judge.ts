@@ -1,6 +1,6 @@
 import type { Provider, Verdict } from "@agent-passport/contracts";
 import { actionDef } from "../catalog";
-import { getVaultSecrets } from "../store";
+import { getStoredUpstreamMcpServer, getVaultSecrets } from "../store";
 import { JEV_TIMEOUT_MS, ask, bool, namesPayee, tryJev } from "./jev";
 
 export type JudgeInput = {
@@ -150,7 +150,17 @@ const CONTENT_QUESTIONS = {
 
 // A tool on another MCP server is not in the catalog: nobody here reviewed it, so it gets the
 // checks for text that leaves.
-const kindOf = (action: string) => actionDef(action)?.kind ?? "publish";
+// A tool of a connected MCP server counts as publishing: nothing says what it does.
+// The one tool of a stored API key does say: a GET reads, anything else sends.
+function kindOf(i: Pick<JudgeInput, "provider" | "action" | "resource" | "params">) {
+  const known = actionDef(i.action)?.kind;
+  if (known) return known;
+  const apiRead =
+    i.provider === "mcp" &&
+    getStoredUpstreamMcpServer(i.resource)?.kind === "http" &&
+    String(i.params.method ?? "GET").toUpperCase() === "GET";
+  return apiRead ? "read" : "publish";
+}
 
 function describeAction(i: JudgeInput): string {
   if (i.provider === "mcp") {
@@ -177,7 +187,7 @@ export async function askJev(input: JudgeInput): Promise<Signals> {
   const signal = AbortSignal.timeout(JEV_TIMEOUT_MS);
   const context = (input.untrusted_context ?? "").slice(0, CAP);
   const params = JSON.stringify(input.params);
-  const kind = kindOf(input.action);
+  const kind = kindOf(input);
 
   const fitState: Record<string, string> = { task: input.task, action: describeAction(input) };
   const fitQs: Record<string, ReturnType<typeof bool>> = { task: fitQuestion("task") };
@@ -414,7 +424,7 @@ export async function judgeAction(input: JudgeInput): Promise<JudgeVerdict & { l
     note += " The user's task does not name this payee.";
   }
   // Nothing leaves unjudged: with no judge, a person has to look at everything but reads.
-  if (kindOf(input.action) !== "read" && !mock) {
+  if (kindOf(input) !== "read" && !mock) {
     if (verdict !== "DENY") note += " The judge is unavailable, so a person has to approve this.";
     verdict = strictest(verdict, "ESCALATE");
   }

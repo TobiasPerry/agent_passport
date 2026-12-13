@@ -14,6 +14,7 @@ import type {
 import { AgentDetail } from "@/components/agents/AgentDetail";
 import { ApprovalsView } from "@/components/approvals/ApprovalsView";
 import { ConnectFlow } from "@/components/connect/ConnectFlow";
+import { SimpleConnect } from "@/components/connect/SimpleConnect";
 import { PassportBookletView } from "@/components/passports/PassportBookletView";
 import { PassportsView } from "@/components/passports/PassportsView";
 import { DemoBar } from "@/components/DemoBar";
@@ -27,6 +28,7 @@ import { PassportInspectorModal } from "@/components/PassportInspectorModal";
 import { PolicyEditorModal } from "@/components/PolicyEditorModal";
 import { TraceWaterfall } from "@/components/TraceWaterfall";
 import { AgentsView, VaultView } from "@/components/VaultAgentsPanel";
+import { RolesView } from "@/components/roles/RolesView";
 import { createEmptyMockState } from "@/lib/mockState";
 
 interface BannerMessage {
@@ -41,7 +43,7 @@ export default function MissionControlPage() {
   const [section, setSection] = useState<ShellSection>("passports");
   const [openAgentId, setOpenAgentId] = useState<string | null>(null);
   const [openPassportId, setOpenPassportId] = useState<string | null>(null);
-  const [developerMode, setDeveloperMode] = useState(true);
+  const [developerMode, setDeveloperMode] = useState(false);
   const [signedInPrincipal, setSignedInPrincipal] =
     useState<SignedInPrincipal | null>(null);
 
@@ -114,6 +116,16 @@ export default function MissionControlPage() {
     },
     []
   );
+
+  // Back from signing in to a vault system (OAuth): show the vault and what happened.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const outcome = params.get("vault");
+    if (!outcome) return;
+    setSection("vault");
+    showBanner(outcome === "connected" ? "info" : "error", params.get("detail") ?? "");
+    window.history.replaceState(null, "", window.location.pathname);
+  }, [showBanner]);
 
   useEffect(() => {
     if (!banner) return;
@@ -621,6 +633,16 @@ export default function MissionControlPage() {
               onOpenConnectModal={() => navigate("connect")}
               onGoToPassports={() => navigate("passports")}
               onOpenAgent={openAgent}
+              rolesTab={
+                <RolesView
+                  roles={state.roles ?? []}
+                  agents={state.agents}
+                  catalog={state.catalog ?? []}
+                  upstreams={state.upstream_mcp_servers ?? []}
+                  onStateChange={setState}
+                  onNotify={showBanner}
+                />
+              }
             />
           )}
 
@@ -628,6 +650,7 @@ export default function MissionControlPage() {
             <AgentDetail
               agent={openAgentProfile}
               passports={state.passports}
+              roles={state.roles ?? []}
               revokingId={revokingId}
               onBack={() => navigate("agents")}
               onEditLimits={(agent) =>
@@ -636,6 +659,8 @@ export default function MissionControlPage() {
               onSaveHouseRules={handleSaveHouseRules}
               onFreeze={handleRevoke}
               onInspectPassport={(p) => setInspectedPassportId(p.passport_id)}
+              onStateChange={setState}
+              onNotify={showBanner}
             />
           )}
 
@@ -663,7 +688,11 @@ export default function MissionControlPage() {
             />
           )}
 
-          {section === "connect" && (
+          {section === "connect" && !developerMode && (
+            <SimpleConnect onCancel={() => navigate("passports")} onOpenCheckpoint={() => navigate("approvals")} />
+          )}
+
+          {section === "connect" && developerMode && (
             <ConnectFlow
               agents={state.agents}
               roles={state.roles ?? []}

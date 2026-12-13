@@ -26,6 +26,7 @@ import type {
 import { listCatalogActions } from "./catalog";
 import { sealEvent } from "./crypto/audit";
 import { generateAgentKeypair } from "./crypto/passport";
+import type { PassportStorage } from "./storage";
 import {
   effectivePermissionsOf,
   EMPTY_CAPABILITY_SCOPE,
@@ -140,6 +141,24 @@ export interface StoredUpstreamMcpServer {
   discovered_tools: UpstreamMcpTool[];
   last_synced_at?: number;
   enabled: boolean;
+  /** "http": any HTTP API reached with the stored key. Default "mcp". */
+  kind?: "mcp" | "http";
+  /** Set when the vault signs in to this server with OAuth. Server-only. */
+  oauth?: UpstreamOAuthState;
+}
+
+export interface UpstreamOAuthState {
+  authorization_endpoint: string;
+  token_endpoint: string;
+  client_id: string;
+  client_secret?: string;
+  redirect_uri: string;
+  scope?: string;
+  /** The sign-in in progress, until the server sends the person back. */
+  pending?: { state: string; code_verifier: string; created_at: number };
+  access_token?: string;
+  refresh_token?: string;
+  expires_at?: number;
 }
 
 export interface PassportTaintRecord {
@@ -168,6 +187,8 @@ interface InternalStore {
   traces: TraceEvent[];
   pendingApprovals: Map<string, ExecutionRequest>;
   pendingPassports: Map<string, PendingPassport>;
+  /** sha256 of a connection key -> the agent that holds it. */
+  connectionKeys: Map<string, string>;
   requestTexts: Map<string, string>;
   vault: {
     github_token: string;
@@ -178,9 +199,19 @@ interface InternalStore {
   };
 }
 
+interface Persistence {
+  storage: PassportStorage;
+  /** What storage holds per collection, to write only what changed. */
+  written: Map<string, string>;
+  timer?: ReturnType<typeof setTimeout>;
+  writing?: Promise<void>;
+}
+
 declare global {
   // eslint-disable-next-line no-var
   var __agentPassportStore: InternalStore | undefined;
+  // eslint-disable-next-line no-var
+  var __agentPassportPersistence: Persistence | undefined;
 }
 
 // Lets an external agent hold its own key: base64 PKCS8 DER, Ed25519.
@@ -729,6 +760,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
     traces: [],
     pendingApprovals: new Map(),
     pendingPassports: new Map(),
+    connectionKeys: new Map(),
     requestTexts: new Map(),
     vault: {
       github_token: preserveToken ?? process.env.GITHUB_TOKEN ?? "",
@@ -762,7 +794,105 @@ function getStore(): InternalStore {
   if (!s.approvalVotes) s.approvalVotes = new Map();
   if (!s.requestTexts) s.requestTexts = new Map();
   if (!s.pendingPassports) s.pendingPassports = new Map();
+  if (!s.connectionKeys) s.connectionKeys = new Map();
+  scheduleFlush();
   return s;
+}
+
+// ----------------------------------------------------------------------------
+// Persistence. The store above stays the synchronous working copy; a storage
+// adapter (see storage.ts) is read once at start-up and written behind it.
+// ponytail: each change rewrites the whole collection it touched, and one
+// process owns the data (last writer wins). Per-record writes and a reload
+// hook are the upgrade when several instances share one database.
+// ----------------------------------------------------------------------------
+
+const FLUSH_DELAY_MS = 200;
+
+const encodeState = (value: unknown): string =>
+  JSON.stringify(value, (_key, v) =>
+    v instanceof Map ? { $map: [...v] } : v instanceof Set ? { $set: [...v] } : v
+  );
+
+const decodeState = (raw: string): unknown =>
+  JSON.parse(raw, (_key, v) => {
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      const keys = Object.keys(v);
+      if (keys.length === 1 && keys[0] === "$map") return new Map(v.$map);
+      if (keys.length === 1 && keys[0] === "$set") return new Set(v.$set);
+    }
+    return v;
+  });
+
+// Every read or write goes through getStore(), so this catches every change.
+function scheduleFlush(): void {
+  const p = globalThis.__agentPassportPersistence;
+  if (!p || p.timer) return;
+  p.timer = setTimeout(() => {
+    p.timer = undefined;
+    void flushStorage();
+  }, FLUSH_DELAY_MS);
+  p.timer.unref?.();
+}
+
+/** Writes every collection that changed since the last write. */
+export function flushStorage(): Promise<void> {
+  const p = globalThis.__agentPassportPersistence;
+  if (!p) return Promise.resolve();
+  p.writing = (p.writing ?? Promise.resolve()).then(async () => {
+    // Read here, not above: a reset swaps the whole store for a new one.
+    for (const [key, value] of Object.entries(globalThis.__agentPassportStore ?? {})) {
+      const raw = encodeState(value);
+      if (p.written.get(key) === raw) continue;
+      try {
+        await p.storage.set(key, raw);
+        p.written.set(key, raw);
+      } catch (err) {
+        console.error(
+          `[agent-passport] could not save '${key}':`,
+          err instanceof Error ? err.message : err
+        );
+      }
+    }
+  });
+  return p.writing;
+}
+
+/**
+ * Loads whatever `storage` holds over the fresh store, then keeps it saved.
+ * Call once at start-up, before serving requests (see createAgentPassport).
+ */
+export async function attachStorage(storage: PassportStorage): Promise<void> {
+  const store = getStore() as unknown as Record<string, unknown>;
+  const written = new Map<string, string>();
+  for (const key of Object.keys(store)) {
+    // A signing key given in the environment is the authority's identity; it wins.
+    if (key === "root" && process.env.ROOT_PRIVKEY) continue;
+    const raw = await storage.get(key);
+    if (raw === null) continue;
+    store[key] = decodeState(raw);
+    written.set(key, raw);
+  }
+  const vault = getStore().vault;
+  if (!vault.github_token) vault.github_token = process.env.GITHUB_TOKEN ?? "";
+  if (globalThis.__agentPassportPersistence?.timer) {
+    clearTimeout(globalThis.__agentPassportPersistence.timer);
+  }
+  globalThis.__agentPassportPersistence = { storage, written };
+  await flushStorage();
+}
+
+export function saveConnectionKey(keyHash: string, agentId: string): void {
+  getStore().connectionKeys.set(keyHash, agentId);
+}
+
+export function agentForConnectionKey(keyHash: string): string | undefined {
+  return getStore().connectionKeys.get(keyHash);
+}
+
+/** Every agent that holds at least one connection key. */
+export function listConnectionKeyAgents(): string[] {
+  return [...new Set(getStore().connectionKeys.values())];
 }
 
 function maskToken(token: string): string {
@@ -982,6 +1112,11 @@ export function toUpstreamMcpSummary(
     discovered_tools: server.discovered_tools.map((t) => ({ ...t })),
     last_synced_at: server.last_synced_at,
     enabled: server.enabled,
+    kind: server.kind ?? "mcp",
+    auth: server.oauth ? "oauth" : effectiveSecret ? "key" : "none",
+    ...(server.oauth
+      ? { oauth_connected: Boolean(server.oauth.access_token) }
+      : {}),
   };
 }
 
@@ -995,6 +1130,11 @@ export function getStoredUpstreamMcpServer(
   upstreamId: string
 ): StoredUpstreamMcpServer | undefined {
   return getStore().upstreamMcpServers.get(upstreamId);
+}
+
+/** Server-only: includes secrets and tokens. */
+export function listStoredUpstreamMcpServers(): StoredUpstreamMcpServer[] {
+  return Array.from(getStore().upstreamMcpServers.values());
 }
 
 export function upsertUpstreamMcpServer(
@@ -1018,6 +1158,13 @@ export function listAllUpstreamSecrets(): string[] {
       // Also guard bare token if stored as "Bearer <token>"
       const bearer = /^Bearer\s+(.+)$/i.exec(val.trim());
       if (bearer?.[1]) secrets.push(bearer[1].trim());
+    }
+    for (const token of [
+      s.oauth?.access_token,
+      s.oauth?.refresh_token,
+      s.oauth?.client_secret,
+    ]) {
+      if (token) secrets.push(token);
     }
   }
   return secrets;
@@ -2088,4 +2235,5 @@ export function debitPagosBalance(amount_cents: number): {
 export function resetStore(): void {
   const existingToken = globalThis.__agentPassportStore?.vault.github_token;
   globalThis.__agentPassportStore = createInitialStore(existingToken);
+  scheduleFlush();
 }

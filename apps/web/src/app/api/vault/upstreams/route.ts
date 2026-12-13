@@ -1,7 +1,14 @@
 import { NextResponse } from "next/server";
 import { RegisterUpstreamMcpInputSchema } from "@agent-passport/contracts";
-import { listUpstreamMcpServers } from "@agent-passport/core/store";
+import {
+  deleteUpstreamMcpServer,
+  getStoredUpstreamMcpServer,
+  listUpstreamMcpServers,
+} from "@agent-passport/core/store";
 import { registerUpstreamMcpServer } from "@agent-passport/core/vault/mcp-upstream";
+import { beginUpstreamOAuth } from "@agent-passport/core/vault/upstream-oauth";
+import { openSystemToConnectedAgents } from "@/lib/agentMcp";
+import { oauthCallbackUrl } from "@/lib/vaultOAuth";
 import { logChange, requireHuman } from "@/lib/session";
 
 export const runtime = "nodejs";
@@ -38,13 +45,34 @@ export async function POST(request: Request) {
     );
   }
 
+  const isNew = !getStoredUpstreamMcpServer(parsed.data.upstream_id);
   try {
     const { summary, discovery_error } = await registerUpstreamMcpServer(
       parsed.data
     );
-    logChange(person, "vault:add_mcp_server", summary.upstream_id, `Connected MCP server '${summary.upstream_id}' (${summary.domain})`);
+    logChange(
+      person,
+      "vault:add_mcp_server",
+      summary.upstream_id,
+      summary.kind === "http"
+        ? `Stored a key for '${summary.upstream_id}' (${summary.domain})`
+        : `Connected MCP server '${summary.upstream_id}' (${summary.domain})`
+    );
+    openSystemToConnectedAgents(summary.upstream_id);
+    // OAuth: nothing works until a person signs in, so hand back where to send them.
+    let authorize_url: string | undefined;
+    if (parsed.data.auth === "oauth" && !summary.oauth_connected) {
+      try {
+        authorize_url = await beginUpstreamOAuth(summary.upstream_id, oauthCallbackUrl(request));
+      } catch (err) {
+        // A system nobody can sign in to is no use: do not leave it behind.
+        if (isNew) deleteUpstreamMcpServer(summary.upstream_id);
+        throw err;
+      }
+    }
     return NextResponse.json({
-      upstream: summary,
+      upstream: listUpstreamMcpServers().find((u) => u.upstream_id === summary.upstream_id) ?? summary,
+      ...(authorize_url ? { authorize_url } : {}),
       ...(discovery_error ? { discovery_error } : {}),
       upstreams: listUpstreamMcpServers(),
     });

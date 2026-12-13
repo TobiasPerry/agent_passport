@@ -447,6 +447,12 @@ export const UpstreamMcpServerSummarySchema = z.object({
   discovered_tools: z.array(UpstreamMcpToolSchema),
   last_synced_at: z.number().optional(),
   enabled: z.boolean(),
+  /** "mcp": an MCP server. "http": any HTTP API reached with a stored key. */
+  kind: z.enum(["mcp", "http"]).optional(),
+  /** How the vault authenticates to it. */
+  auth: z.enum(["none", "key", "oauth"]).optional(),
+  /** OAuth only: false until someone has signed in (or when sign-in expired). */
+  oauth_connected: z.boolean().optional(),
 });
 export type UpstreamMcpServerSummary = z.infer<
   typeof UpstreamMcpServerSummarySchema
@@ -657,6 +663,10 @@ export const RegisterUpstreamMcpInputSchema = z.object({
   enabled: z.boolean().default(true),
   /** Automatically call upstream tools/list on registration (default: true). */
   discover_tools: z.boolean().default(true),
+  /** "http" stores a key for any HTTP API; `url` is then the API's base URL. */
+  kind: z.enum(["mcp", "http"]).optional(),
+  /** "oauth": no secret is given; a person signs in to the server instead. */
+  auth: z.enum(["key", "oauth"]).optional(),
 });
 export type RegisterUpstreamMcpInput = z.infer<
   typeof RegisterUpstreamMcpInputSchema
