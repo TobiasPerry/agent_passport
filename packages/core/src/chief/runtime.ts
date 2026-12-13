@@ -10,6 +10,7 @@ import { verifyPassportChain, verifyRequestSignature } from "../crypto/passport"
 import {
   appendTrace,
   getRootKeys,
+  getVaultSecrets,
   isChainActive,
   popPendingApproval,
   quarantinePassport,
@@ -166,13 +167,19 @@ export async function verifyAndExecute(
           };
     },
   });
+  // Fail closed on money: otherwise forcing a judge timeout would leave only the keyword check.
+  const unjudgedPayment =
+    source === "heuristic" && req.provider === "pagos" && !getVaultSecrets().mock_mode;
+  const judged = unjudgedPayment ? strictest(object.verdict, "ESCALATE") : object.verdict;
   const semantic = {
-    verdict: object.injection_detected ? ("DENY" as const) : object.verdict,
+    verdict: object.injection_detected ? ("DENY" as const) : judged,
     risk_score: object.risk_score,
     injection_detected: object.injection_detected,
     explanation:
       source === "heuristic"
-        ? `Heuristic fallback used (${fallback_reason}): ${object.explanation}`
+        ? `Heuristic fallback used (${fallback_reason}): ${object.explanation}${
+            unjudgedPayment && judged === "ESCALATE" ? " Payments need human approval when the LLM judge is unavailable." : ""
+          }`
         : object.explanation,
     latency_ms: performance.now() - llmStart,
   };
