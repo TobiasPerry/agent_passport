@@ -235,8 +235,10 @@ export function verifyPassportChain(
         );
       }
 
-      // 2d. Strict scope attenuation: child.scope MUST be a subset of parent.scope
-      const subset = isStrictSubset(current.scope, parent.scope);
+      // 2d. Strict scope attenuation (including delegation depth decrement)
+      const subset = isStrictSubset(current.scope, parent.scope, {
+        isDelegationHop: true,
+      });
       if (!subset.ok) {
         for (const r of subset.reasons) {
           reasons.push(

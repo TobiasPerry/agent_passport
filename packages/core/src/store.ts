@@ -1,9 +1,12 @@
+import crypto from "node:crypto";
 import type {
+  ActionJournalEntry,
   AgentPassport,
   AgentProfile,
   CapabilityScope,
   ExecutionRequest,
   PassportStatus,
+  PassportUsage,
   SystemStateSnapshot,
   TraceEvent,
   VaultUpdateInput,
@@ -17,11 +20,21 @@ import { generateAgentKeypair } from "./crypto/passport";
 
 export type StoredAgent = AgentProfile & { privkey: string };
 
+const NONCE_TTL_MS = 5 * 60_000;
+const DEFAULT_MAX_CLOCK_SKEW_MS = 60_000;
+const DEFAULT_STRIKE_THRESHOLD = 3;
+const DEFAULT_STRIKE_WINDOW_MS = 60_000;
+
 interface InternalStore {
   root: { principal: string; pubkey: string; privkey: string };
   agents: Map<string, StoredAgent>;
   passports: Map<string, AgentPassport>;
   statusReasons: Map<string, string>;
+  passportUsage: Map<string, PassportUsage>;
+  seenNonces: Map<string, number>;
+  denialStrikes: Map<string, number[]>;
+  actionJournal: ActionJournalEntry[];
+  approvalVotes: Map<string, Set<string>>;
   traces: TraceEvent[];
   pendingApprovals: Map<string, ExecutionRequest>;
   vault: {
@@ -112,6 +125,11 @@ function createInitialStore(preserveToken?: string): InternalStore {
     agents,
     passports: new Map(),
     statusReasons: new Map(),
+    passportUsage: new Map(),
+    seenNonces: new Map(),
+    denialStrikes: new Map(),
+    actionJournal: [],
+    approvalVotes: new Map(),
     traces: [],
     pendingApprovals: new Map(),
     vault: {
@@ -128,10 +146,14 @@ function getStore(): InternalStore {
   if (!globalThis.__agentPassportStore) {
     globalThis.__agentPassportStore = createInitialStore();
   }
-  if (!globalThis.__agentPassportStore.statusReasons) {
-    globalThis.__agentPassportStore.statusReasons = new Map();
-  }
-  return globalThis.__agentPassportStore;
+  const s = globalThis.__agentPassportStore;
+  if (!s.statusReasons) s.statusReasons = new Map();
+  if (!s.passportUsage) s.passportUsage = new Map();
+  if (!s.seenNonces) s.seenNonces = new Map();
+  if (!s.denialStrikes) s.denialStrikes = new Map();
+  if (!s.actionJournal) s.actionJournal = [];
+  if (!s.approvalVotes) s.approvalVotes = new Map();
+  return s;
 }
 
 function maskToken(token: string): string {
@@ -409,7 +431,7 @@ export function isChainActive(passport: AgentPassport): {
       };
     }
 
-    // 2. Check expiration at every hop
+    // 2. Check expiration & idle TTL at every hop
     const effectiveExpiresAt = stored
       ? Math.min(stored.expires_at, current.expires_at)
       : current.expires_at;
@@ -420,6 +442,24 @@ export function isChainActive(passport: AgentPassport): {
         status: "EXPIRED",
         reason: `${label} has expired`,
       };
+    }
+
+    const idleTtlSeconds =
+      stored?.scope.idle_ttl_seconds !== undefined &&
+      current.scope.idle_ttl_seconds !== undefined
+        ? Math.min(stored.scope.idle_ttl_seconds, current.scope.idle_ttl_seconds)
+        : stored?.scope.idle_ttl_seconds ?? current.scope.idle_ttl_seconds;
+
+    if (idleTtlSeconds !== undefined && idleTtlSeconds > 0) {
+      const usage = s.passportUsage.get(current.passport_id);
+      const lastActivity = usage?.last_used_at ?? current.issued_at;
+      if (now - lastActivity > idleTtlSeconds * 1000) {
+        return {
+          active: false,
+          status: "EXPIRED",
+          reason: `${label} exceeded idle TTL (${idleTtlSeconds}s)`,
+        };
+      }
     }
 
     // 3. Advance to parent via both parent_passport_id (store lookup) and embedded parent_passport
@@ -464,8 +504,215 @@ export function popPendingApproval(
 ): ExecutionRequest | undefined {
   const s = getStore();
   const req = s.pendingApprovals.get(traceId);
-  if (req) s.pendingApprovals.delete(traceId);
+  if (req) {
+    s.pendingApprovals.delete(traceId);
+    s.approvalVotes.delete(traceId);
+  }
   return req;
+}
+
+export function recordApprovalVote(
+  traceId: string,
+  approverId: string,
+  requiredApprovals = 1
+): {
+  approved_count: number;
+  required: number;
+  quorum_met: boolean;
+  approvers: string[];
+} {
+  const s = getStore();
+  const required = Math.max(1, Math.floor(requiredApprovals));
+  let votes = s.approvalVotes.get(traceId);
+  if (!votes) {
+    votes = new Set<string>();
+    s.approvalVotes.set(traceId, votes);
+  }
+  votes.add(approverId);
+  const approvers = Array.from(votes);
+  return {
+    approved_count: approvers.length,
+    required,
+    quorum_met: approvers.length >= required,
+    approvers,
+  };
+}
+
+export function getPassportUsage(passportId: string): PassportUsage {
+  const existing = getStore().passportUsage.get(passportId);
+  if (!existing) {
+    return { calls: 0, spent_cents: 0 };
+  }
+  return { ...existing };
+}
+
+/**
+ * Records a completed execution against `passport` AND every ancestor in its
+ * delegation chain so sub-agents cannot split spend or calls across siblings
+ * to exceed an ancestor's cumulative limits.
+ */
+export function recordPassportUsage(
+  passport: AgentPassport,
+  amountCents = 0
+): void {
+  const s = getStore();
+  const now = Date.now();
+  const spend = Number.isFinite(amountCents) && amountCents > 0
+    ? Math.floor(amountCents)
+    : 0;
+  const visited = new Set<string>();
+
+  let current: AgentPassport | undefined = passport;
+  while (current && !visited.has(current.passport_id)) {
+    visited.add(current.passport_id);
+    const prev = s.passportUsage.get(current.passport_id) ?? {
+      calls: 0,
+      spent_cents: 0,
+    };
+    s.passportUsage.set(current.passport_id, {
+      calls: prev.calls + 1,
+      spent_cents: prev.spent_cents + spend,
+      last_used_at: now,
+    });
+
+    const parentId: string | undefined = current.parent_passport_id;
+    const storedParent: AgentPassport | undefined = parentId
+      ? s.passports.get(parentId)
+      : undefined;
+    current = current.parent_passport ?? storedParent;
+  }
+}
+
+/**
+ * Replay protection: validates optional `requestTimestampMs` skew and ensures
+ * `nonce` has never been seen within the replay window.
+ */
+export function consumeNonce(
+  nonce: string,
+  requestTimestampMs?: number,
+  maxSkewMs = DEFAULT_MAX_CLOCK_SKEW_MS
+): { ok: boolean; reason?: string } {
+  const s = getStore();
+  const now = Date.now();
+
+  if (requestTimestampMs !== undefined) {
+    if (!Number.isFinite(requestTimestampMs)) {
+      return { ok: false, reason: "Invalid request_timestamp" };
+    }
+    const skew = Math.abs(now - requestTimestampMs);
+    if (skew > maxSkewMs) {
+      return {
+        ok: false,
+        reason: `Request timestamp outside allowed ±${Math.round(maxSkewMs / 1000)}s replay window`,
+      };
+    }
+  }
+
+  // Prune expired nonces opportunistically
+  for (const [key, seenAt] of s.seenNonces.entries()) {
+    if (now - seenAt > NONCE_TTL_MS) {
+      s.seenNonces.delete(key);
+    }
+  }
+
+  const trimmed = nonce.trim();
+  if (!trimmed) {
+    return { ok: false, reason: "Empty request nonce" };
+  }
+  if (s.seenNonces.has(trimmed)) {
+    return {
+      ok: false,
+      reason: `Replay detected: nonce '${trimmed}' was already used`,
+    };
+  }
+
+  s.seenNonces.set(trimmed, now);
+  return { ok: true };
+}
+
+/**
+ * Tracks repeated Layer 1 policy denials for a passport within a sliding window.
+ * Automatically quarantines the passport subtree once strikes reach `threshold`.
+ */
+export function recordDenialStrike(
+  passportId: string,
+  reason: string,
+  options?: { threshold?: number; windowMs?: number }
+): {
+  strikes: number;
+  auto_quarantined: boolean;
+  quarantined_ids: string[];
+} {
+  const s = getStore();
+  const now = Date.now();
+  const threshold = Math.max(1, options?.threshold ?? DEFAULT_STRIKE_THRESHOLD);
+  const windowMs = Math.max(1000, options?.windowMs ?? DEFAULT_STRIKE_WINDOW_MS);
+
+  const prev = s.denialStrikes.get(passportId) ?? [];
+  const recent = prev.filter((ts) => now - ts <= windowMs);
+  recent.push(now);
+  s.denialStrikes.set(passportId, recent);
+
+  const stored = s.passports.get(passportId);
+  if (recent.length >= threshold && stored && stored.status === "ACTIVE") {
+    const { quarantined_ids } = quarantinePassport(
+      passportId,
+      `Auto-quarantined after ${recent.length} policy denials (${reason})`
+    );
+    return {
+      strikes: recent.length,
+      auto_quarantined: quarantined_ids.length > 0,
+      quarantined_ids,
+    };
+  }
+
+  return {
+    strikes: recent.length,
+    auto_quarantined: false,
+    quarantined_ids: [],
+  };
+}
+
+export function recordActionJournal(
+  entry: Omit<ActionJournalEntry, "entry_id" | "rolled_back">
+): ActionJournalEntry {
+  const full: ActionJournalEntry = {
+    ...entry,
+    entry_id: `act_${crypto.randomUUID()}`,
+    rolled_back: false,
+  };
+  getStore().actionJournal.unshift(full);
+  return full;
+}
+
+export function getActionJournalForPassports(
+  passportIds: readonly string[]
+): ActionJournalEntry[] {
+  const idSet = new Set(passportIds);
+  return getStore()
+    .actionJournal.filter((e) => idSet.has(e.passport_id))
+    .map((e) => ({ ...e }));
+}
+
+export function markJournalEntryRolledBack(entryId: string): void {
+  const entry = getStore().actionJournal.find((e) => e.entry_id === entryId);
+  if (entry) {
+    entry.rolled_back = true;
+  }
+}
+
+export function creditPagosBalance(amount_cents: number): {
+  ok: boolean;
+  remaining_cents: number;
+} {
+  const v = getStore().vault;
+  if (!Number.isFinite(amount_cents) || Math.floor(amount_cents) <= 0) {
+    return { ok: false, remaining_cents: v.pagos_balance_cents };
+  }
+  const amount = Math.floor(amount_cents);
+  v.pagos_balance_cents += amount;
+  v.pagos_spent_cents = Math.max(0, v.pagos_spent_cents - amount);
+  return { ok: true, remaining_cents: v.pagos_balance_cents };
 }
 
 export function updateVaultConfig(input: VaultUpdateInput): SystemStateSnapshot {

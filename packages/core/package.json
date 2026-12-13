@@ -9,8 +9,10 @@
     ".": "./src/index.ts",
     "./crypto/passport": "./src/crypto/passport.ts",
     "./crypto/attenuation": "./src/crypto/attenuation.ts",
+    "./policy/enforce": "./src/policy/enforce.ts",
     "./store": "./src/store.ts",
     "./vault/connectors": "./src/vault/connectors.ts",
+    "./vault/dlp": "./src/vault/dlp.ts",
     "./chief/issuance": "./src/chief/issuance.ts",
     "./chief/runtime": "./src/chief/runtime.ts"
   },
