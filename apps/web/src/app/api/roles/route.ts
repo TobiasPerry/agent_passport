@@ -18,7 +18,10 @@ import { requireHuman } from "@/lib/session";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const person = requireHuman(request, "role:read");
+  if (person instanceof NextResponse) return person;
+
   return NextResponse.json({ roles: listRoles() });
 }
 

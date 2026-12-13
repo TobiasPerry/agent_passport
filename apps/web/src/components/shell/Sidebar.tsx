@@ -53,7 +53,7 @@ export function Sidebar({
 
   return (
     <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col gap-7 border-r border-line bg-surface px-4 pb-5 pt-6 md:flex">
-      <Link href="/" className="flex items-center gap-2.5 px-2 transition-opacity hover:opacity-80">
+      <Link href="/" title="View Agent Passport overview" className="flex items-center gap-2.5 px-2 transition-opacity hover:opacity-80">
         <span className="flex h-[34px] w-7 items-center justify-center rounded-[5px] bg-ink">
           <Globe className="h-4 w-4 text-on-ink" strokeWidth={1.4} />
         </span>

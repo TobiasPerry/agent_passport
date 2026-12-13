@@ -19,6 +19,10 @@
     "./policy/enforce": "./src/policy/enforce.ts",
     "./policy/passport-file": "./src/policy/passport-file.ts",
     "./store": "./src/store.ts",
+    "./persistence/adapter": "./src/persistence/adapter.ts",
+    "./persistence/crypto-box": "./src/persistence/crypto-box.ts",
+    "./approvals/notify": "./src/approvals/notify.ts",
+    "./approvals/waiter": "./src/approvals/waiter.ts",
     "./storage": "./src/storage.ts",
     "./vault/connectors": "./src/vault/connectors.ts",
     "./vault/dlp": "./src/vault/dlp.ts",
@@ -37,6 +41,7 @@
   },
   "dependencies": {
     "@agent-passport/contracts": "*",
+    "@neondatabase/serverless": "^1.2.2",
     "ai": "^7.1.5",
     "zod": "^3.24.2"
   },

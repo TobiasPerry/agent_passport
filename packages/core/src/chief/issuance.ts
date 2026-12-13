@@ -520,9 +520,6 @@ export async function delegateSubPassport(input: PassportDelegateInput, person?:
   }
   const parentAgent = getStoredAgent(parent.subject_agent_id);
   if (!parentAgent) return fail([`Parent agent '${parent.subject_agent_id}' not found`]);
-  if (!parentAgent.privkey) {
-    return fail([`'${parentAgent.agent_id}' keeps its own key, so the Authority can't sign a helper passport for it`]);
-  }
 
   const r = input.requested_scope ?? {};
   const hop = { isDelegationHop: true };
@@ -588,10 +585,12 @@ export async function delegateSubPassport(input: PassportDelegateInput, person?:
     undefined,
     input.sub_agent_pubkey
   );
+  const root = getRootKeys();
+  const useAuthorityKey = !parentAgent.privkey;
   const passport = signPassport(
     {
       passport_id: `pp_${randomUUID()}`,
-      issuer_id: parent.passport_id,
+      issuer_id: useAuthorityKey ? `root:${root.principal}` : parent.passport_id,
       parent_passport_id: parent.passport_id,
       subject_agent_id: sub.agent_id,
       subject_pubkey: sub.pubkey,
@@ -603,7 +602,7 @@ export async function delegateSubPassport(input: PassportDelegateInput, person?:
       status: "ACTIVE",
       parent_passport: parent,
     },
-    parentAgent.privkey
+    useAuthorityKey ? root.privkey : parentAgent.privkey
   );
   return approved("DELEGATE", passport, reasoning, from, took(t0, llmMs));
 }

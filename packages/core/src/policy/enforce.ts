@@ -449,19 +449,33 @@ export function evaluateDeterministicPolicy(
   }
 
   // 4. Replay protection (nonce + request_timestamp)
+  const isOAuthBearer =
+    options.skipRequestSignature === true ||
+    req.request_signature === "oauth-bearer-verified";
+
   if (options.recheck) {
     // Already checked when the request first arrived.
-  } else if (req.nonce !== undefined && authentic) {
-    const nonceCheck = consumeNonce(req.nonce, req.request_timestamp);
-    if (!nonceCheck.ok && nonceCheck.reason) {
-      denyReasons.push(nonceCheck.reason);
-    }
-  } else if (req.request_timestamp !== undefined) {
-    if (
-      !Number.isFinite(req.request_timestamp) ||
-      Math.abs(nowMs - req.request_timestamp) > 60_000
-    ) {
-      denyReasons.push("Request timestamp outside allowed ±60s window");
+  } else {
+    const hasNonce =
+      typeof req.nonce === "string" && req.nonce.trim().length > 0;
+    const hasTimestamp = req.request_timestamp !== undefined;
+
+    if (!isOAuthBearer && (!hasNonce || !hasTimestamp)) {
+      denyReasons.push(
+        "Signed execution requests must include nonce and request_timestamp for replay protection"
+      );
+    } else if (hasNonce && authentic) {
+      const nonceCheck = consumeNonce(req.nonce!, req.request_timestamp);
+      if (!nonceCheck.ok && nonceCheck.reason) {
+        denyReasons.push(nonceCheck.reason);
+      }
+    } else if (hasTimestamp) {
+      if (
+        !Number.isFinite(req.request_timestamp) ||
+        Math.abs(nowMs - req.request_timestamp!) > 60_000
+      ) {
+        denyReasons.push("Request timestamp outside allowed ±60s window");
+      }
     }
   }
 

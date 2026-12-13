@@ -32,6 +32,17 @@ import {
   EMPTY_CAPABILITY_SCOPE,
   getAgentRoleIds,
 } from "./auth/roles";
+import {
+  createPersistenceAdapter,
+  type PersistedState,
+  type PersistenceAdapter,
+  type PersistenceInfo,
+} from "./persistence/adapter";
+import {
+  decryptSecret,
+  encryptSecret,
+  type CryptoBoxOptions,
+} from "./persistence/crypto-box";
 
 // ============================================================================
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
@@ -199,6 +210,8 @@ interface InternalStore {
   };
 }
 
+export type { PersistenceInfo } from "./persistence/adapter";
+
 interface Persistence {
   storage: PassportStorage;
   /** What storage holds per collection, to write only what changed. */
@@ -211,7 +224,44 @@ declare global {
   // eslint-disable-next-line no-var
   var __agentPassportStore: InternalStore | undefined;
   // eslint-disable-next-line no-var
+  var __agentPassportLocalPersistence: PersistenceAdapter | undefined;
+  // eslint-disable-next-line no-var
+  var __agentPassportPersistenceKey: string | undefined;
+  // eslint-disable-next-line no-var
+  var __agentPassportRemoteUpdatedAt: number | undefined;
+  // eslint-disable-next-line no-var
+  var __agentPassportRemoteLoaded: boolean | undefined;
+  // eslint-disable-next-line no-var
   var __agentPassportPersistence: Persistence | undefined;
+}
+
+class PersistingMap<K, V> extends Map<K, V> {
+  private ready = false;
+  private readonly onChange: () => void;
+
+  constructor(entries: Iterable<readonly [K, V]> | null | undefined, onChange: () => void) {
+    super(entries ?? undefined);
+    this.onChange = onChange;
+    this.ready = true;
+  }
+
+  override set(key: K, value: V): this {
+    super.set(key, value);
+    if (this.ready) this.onChange();
+    return this;
+  }
+
+  override delete(key: K): boolean {
+    const deleted = super.delete(key);
+    if (deleted && this.ready) this.onChange();
+    return deleted;
+  }
+
+  override clear(): void {
+    const hadEntries = this.size > 0;
+    super.clear();
+    if (hadEntries && this.ready) this.onChange();
+  }
 }
 
 // Lets an external agent hold its own key: base64 PKCS8 DER, Ed25519.
@@ -657,15 +707,374 @@ function createDefaultRoles(defaultRepo: string): Map<string, AgentRole> {
   ]);
 }
 
-function createEmptyOAuthStore(): OAuthRuntimeStore {
+function persistenceConfigKey(): string {
+  return [
+    process.env.PASSPORT_PERSISTENCE?.trim().toLowerCase() ?? "",
+    process.env.PASSPORT_DATA_DIR?.trim() ?? "",
+    process.env.PASSPORT_WORKSPACE_ID?.trim() ?? "",
+    process.env.DATABASE_URL?.trim() ?? process.env.POSTGRES_URL?.trim() ?? "",
+    process.env.VERCEL ?? "",
+    process.env.NODE_ENV ?? "",
+  ].join("|");
+}
+
+function getPersistenceAdapter(): PersistenceAdapter {
+  const configKey = persistenceConfigKey();
+  if (
+    !globalThis.__agentPassportLocalPersistence ||
+    globalThis.__agentPassportPersistenceKey !== configKey
+  ) {
+    globalThis.__agentPassportLocalPersistence?.close?.();
+    globalThis.__agentPassportLocalPersistence = createPersistenceAdapter();
+    globalThis.__agentPassportPersistenceKey = configKey;
+    globalThis.__agentPassportRemoteLoaded = false;
+    globalThis.__agentPassportRemoteUpdatedAt = 0;
+  }
+  return globalThis.__agentPassportLocalPersistence;
+}
+
+export function getPersistenceInfo(): PersistenceInfo {
+  return getPersistenceAdapter().info();
+}
+
+export function hasRemotePersistence(): boolean {
+  return Boolean(getPersistenceAdapter().hasRemote);
+}
+
+function cryptoOptionsFor(adapter: PersistenceAdapter): CryptoBoxOptions {
+  return { ephemeral: adapter.info().mode === "memory" && !adapter.hasRemote };
+}
+
+function createEmptyOAuthStore(onPersist?: () => void): OAuthRuntimeStore {
+  const noop = onPersist ?? (() => {});
   return {
     cimdCache: new Map(),
-    registeredClients: new Map(),
-    pendingRequests: new Map(),
-    authCodes: new Map(),
-    accessTokens: new Map(),
-    refreshTokens: new Map(),
+    registeredClients: new PersistingMap(null, noop),
+    pendingRequests: new PersistingMap(null, noop),
+    authCodes: new PersistingMap(null, noop),
+    accessTokens: new PersistingMap(null, noop),
+    refreshTokens: new PersistingMap(null, noop),
   };
+}
+
+function bindPersistingOAuthMaps(store: InternalStore): void {
+  const trigger = () => persistStore(store);
+  store.oauth.registeredClients = new PersistingMap(
+    store.oauth.registeredClients,
+    trigger
+  );
+  store.oauth.pendingRequests = new PersistingMap(
+    store.oauth.pendingRequests,
+    trigger
+  );
+  store.oauth.authCodes = new PersistingMap(
+    store.oauth.authCodes,
+    trigger
+  );
+  store.oauth.accessTokens = new PersistingMap(
+    store.oauth.accessTokens,
+    trigger
+  );
+  store.oauth.refreshTokens = new PersistingMap(
+    store.oauth.refreshTokens,
+    trigger
+  );
+}
+
+function serializeStore(
+  s: InternalStore,
+  adapter: PersistenceAdapter
+): PersistedState {
+  const now = Date.now();
+  const cryptoOpts = cryptoOptionsFor(adapter);
+  const workspaceId = process.env.PASSPORT_WORKSPACE_ID?.trim() || "default";
+
+  // Prune expired nonces before writing so persisted state stays compact
+  const liveNonces: [string, number][] = [];
+  for (const [nonce, seenAt] of s.seenNonces.entries()) {
+    if (now - seenAt <= NONCE_TTL_MS) {
+      liveNonces.push([nonce, seenAt]);
+    }
+  }
+
+  const updatedAt = Math.max(
+    now,
+    (globalThis.__agentPassportRemoteUpdatedAt ?? 0) + 1
+  );
+
+  // Prune expired OAuth pending requests & auth codes before persisting
+  const livePendingOAuth = Array.from(s.oauth.pendingRequests.entries()).filter(
+    ([, req]) => req.expires_at > now
+  );
+  const liveAuthCodes = Array.from(s.oauth.authCodes.entries()).filter(
+    ([, code]) => !code.used && code.expires_at > now
+  );
+
+  return {
+    schema_version: 1,
+    workspace_id: workspaceId,
+    updated_at: updatedAt,
+    root: {
+      principal: s.root.principal,
+      pubkey: s.root.pubkey,
+      privkey: encryptSecret(s.root.privkey, "root:privkey", cryptoOpts),
+    },
+    vault: {
+      github_token: encryptSecret(
+        s.vault.github_token,
+        "vault:github_token",
+        cryptoOpts
+      ),
+      github_default_repo: s.vault.github_default_repo,
+      pagos_balance_cents: s.vault.pagos_balance_cents,
+      pagos_spent_cents: s.vault.pagos_spent_cents,
+      mock_mode: s.vault.mock_mode,
+    },
+    serviceTokens: Array.from(s.serviceTokens.entries()).map(([k, v]) => [
+      k,
+      encryptSecret(v, `service-token:${k}`, cryptoOpts),
+    ]),
+    roles: Array.from(s.roles.entries()),
+    humans: Array.from(s.humans.entries()),
+    agents: Array.from(s.agents.entries()).map(([id, agent]) => [
+      id,
+      {
+        ...agent,
+        privkey: encryptSecret(agent.privkey, `agent:privkey:${id}`, cryptoOpts),
+      },
+    ]),
+    connectedCimdClients: Array.from(s.connectedCimdClients.entries()),
+    upstreamMcpServers: Array.from(s.upstreamMcpServers.entries()).map(
+      ([id, server]) => [
+        id,
+        {
+          ...server,
+          auth_header: encryptSecret(
+            server.auth_header,
+            `upstream:auth:${id}`,
+            cryptoOpts
+          ),
+        },
+      ]
+    ),
+    oauth: {
+      registeredClients: Array.from(s.oauth.registeredClients.entries()),
+      pendingRequests: livePendingOAuth,
+      authCodes: liveAuthCodes,
+      refreshTokens: Array.from(s.oauth.refreshTokens.entries()),
+      accessTokens: Array.from(s.oauth.accessTokens.entries()),
+    },
+    passports: Array.from(s.passports.entries()),
+    statusReasons: Array.from(s.statusReasons.entries()),
+    passportUsage: Array.from(s.passportUsage.entries()),
+    passportTaints: Array.from(s.passportTaints.entries()),
+    seenNonces: liveNonces,
+    denialStrikes: Array.from(s.denialStrikes.entries()),
+    actionJournal: [...s.actionJournal],
+    pendingApprovals: Array.from(s.pendingApprovals.entries()),
+    pendingPassports: Array.from(s.pendingPassports.entries()),
+    approvalVotes: Array.from(s.approvalVotes.entries()).map(([id, voters]) => [
+      id,
+      Array.from(voters),
+    ]),
+    traces: [...s.traces],
+    requestTexts: Array.from(s.requestTexts.entries()).map(([id, text]) => [
+      id,
+      encryptSecret(text, `trace:request:${id}`, cryptoOpts),
+    ]),
+  };
+}
+
+function hydrateStore(
+  persisted: PersistedState,
+  adapter: PersistenceAdapter
+): InternalStore {
+  const cryptoOpts = cryptoOptionsFor(adapter);
+  const defaultRepo =
+    persisted.vault?.github_default_repo ||
+    process.env.GITHUB_DEFAULT_REPO ||
+    "TobiasPerry/agent_passport";
+
+  const roles =
+    Array.isArray(persisted.roles) && persisted.roles.length > 0
+      ? new Map(persisted.roles)
+      : createDefaultRoles(defaultRepo);
+
+  const humans =
+    Array.isArray(persisted.humans) && persisted.humans.length > 0
+      ? new Map(persisted.humans)
+      : createDefaultHumans();
+
+  const agents = new Map<string, StoredAgent>(
+    (persisted.agents ?? []).map(([id, agent]) => [
+      id,
+      {
+        ...agent,
+        privkey: decryptSecret(
+          agent.privkey ?? "",
+          `agent:privkey:${id}`,
+          cryptoOpts
+        ),
+      },
+    ])
+  );
+
+  const upstreamMcpServers = new Map<string, StoredUpstreamMcpServer>(
+    (persisted.upstreamMcpServers ?? []).map(([id, server]) => [
+      id,
+      {
+        ...server,
+        auth_header: decryptSecret(
+          server.auth_header ?? "",
+          `upstream:auth:${id}`,
+          cryptoOpts
+        ),
+      },
+    ])
+  );
+
+  const serviceTokens = new Map<string, string>(
+    (persisted.serviceTokens ?? []).map(([k, enc]) => [
+      k,
+      decryptSecret(enc ?? "", `service-token:${k}`, cryptoOpts),
+    ])
+  );
+
+  const requestTexts = new Map<string, string>(
+    (persisted.requestTexts ?? []).map(([id, enc]) => [
+      id,
+      decryptSecret(enc ?? "", `trace:request:${id}`, cryptoOpts),
+    ])
+  );
+
+  const approvalVotes = new Map<string, Set<string>>(
+    (persisted.approvalVotes ?? []).map(([id, voters]) => [
+      id,
+      new Set(voters ?? []),
+    ])
+  );
+
+  const decryptedGithubToken = decryptSecret(
+    persisted.vault?.github_token ?? "",
+    "vault:github_token",
+    cryptoOpts
+  );
+
+  const store: InternalStore = {
+    root: {
+      principal: persisted.root.principal || "tobias",
+      pubkey: persisted.root.pubkey,
+      privkey: decryptSecret(
+        persisted.root.privkey ?? "",
+        "root:privkey",
+        cryptoOpts
+      ),
+    },
+    roles,
+    humans,
+    agents,
+    connectedCimdClients: new Map(persisted.connectedCimdClients ?? []),
+    upstreamMcpServers,
+    oauth: {
+      cimdCache: new Map(),
+      registeredClients: new Map(persisted.oauth?.registeredClients ?? []),
+      pendingRequests: new Map(persisted.oauth?.pendingRequests ?? []),
+      authCodes: new Map(persisted.oauth?.authCodes ?? []),
+      accessTokens: new Map(persisted.oauth?.accessTokens ?? []),
+      refreshTokens: new Map(persisted.oauth?.refreshTokens ?? []),
+    },
+    passports: new Map(persisted.passports ?? []),
+    statusReasons: new Map(persisted.statusReasons ?? []),
+    passportUsage: new Map(persisted.passportUsage ?? []),
+    passportTaints: new Map(persisted.passportTaints ?? []),
+    serviceTokens,
+    connectionKeys: new Map(),
+    seenNonces: new Map(persisted.seenNonces ?? []),
+    denialStrikes: new Map(persisted.denialStrikes ?? []),
+    actionJournal: Array.isArray(persisted.actionJournal)
+      ? [...persisted.actionJournal]
+      : [],
+    approvalVotes,
+    traces: Array.isArray(persisted.traces) ? [...persisted.traces] : [],
+    pendingApprovals: new Map(persisted.pendingApprovals ?? []),
+    pendingPassports: new Map(persisted.pendingPassports ?? []),
+    requestTexts,
+    vault: {
+      github_token: decryptedGithubToken || process.env.GITHUB_TOKEN || "",
+      github_default_repo: defaultRepo,
+      pagos_balance_cents:
+        typeof persisted.vault?.pagos_balance_cents === "number"
+          ? persisted.vault.pagos_balance_cents
+          : 100000,
+      pagos_spent_cents:
+        typeof persisted.vault?.pagos_spent_cents === "number"
+          ? persisted.vault.pagos_spent_cents
+          : 0,
+      mock_mode:
+        typeof persisted.vault?.mock_mode === "boolean"
+          ? persisted.vault.mock_mode
+          : process.env.MOCK_MODE === "true",
+    },
+  };
+
+  bindPersistingOAuthMaps(store);
+  return store;
+}
+
+function persistStore(s: InternalStore): void {
+  const adapter = getPersistenceAdapter();
+  const snapshot = serializeStore(s, adapter);
+  globalThis.__agentPassportRemoteUpdatedAt = snapshot.updated_at;
+  adapter.save(snapshot);
+}
+
+/**
+ * Synchronizes the in-process store with the shared remote Postgres database
+ * (no-op when running locally with SQLite or memory persistence).
+ * Call at the start of every serverless route handler / SSR page.
+ */
+export async function ensureStoreHydrated(options?: {
+  force?: boolean;
+}): Promise<void> {
+  const adapter = getPersistenceAdapter();
+  if (!adapter.loadRemote) return;
+
+  const remote = await adapter.loadRemote();
+  if (remote && remote.state?.root?.pubkey) {
+    const localTs = globalThis.__agentPassportRemoteUpdatedAt ?? 0;
+    if (
+      !globalThis.__agentPassportStore ||
+      !globalThis.__agentPassportRemoteLoaded ||
+      options?.force ||
+      remote.updatedAt > localTs
+    ) {
+      globalThis.__agentPassportStore = hydrateStore(remote.state, adapter);
+      globalThis.__agentPassportRemoteUpdatedAt = remote.updatedAt;
+      globalThis.__agentPassportRemoteLoaded = true;
+    }
+    return;
+  }
+
+  // First cold start against an empty remote DB: seed initial store & persist immediately
+  // so all serverless instances converge on the same root/agent keys.
+  if (!globalThis.__agentPassportStore) {
+    const initial = createInitialStore();
+    globalThis.__agentPassportStore = initial;
+    persistStore(initial);
+  } else if (!globalThis.__agentPassportRemoteLoaded) {
+    persistStore(globalThis.__agentPassportStore);
+  }
+  globalThis.__agentPassportRemoteLoaded = true;
+  await adapter.flushRemote?.();
+}
+
+/**
+ * Awaits flushing any pending writes to the shared remote Postgres database.
+ * Call before returning from any mutating serverless route handler.
+ */
+export async function flushStore(): Promise<void> {
+  const adapter = getPersistenceAdapter();
+  await adapter.flushRemote?.();
 }
 
 function createInitialStore(preserveToken?: string): InternalStore {
@@ -740,7 +1149,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
     ],
   ]);
 
-  return {
+  const store: InternalStore = {
     root: { principal: "tobias", ...rootKeys },
     roles,
     humans,
@@ -770,20 +1179,34 @@ function createInitialStore(preserveToken?: string): InternalStore {
       mock_mode: process.env.MOCK_MODE === "true",
     },
   };
+  bindPersistingOAuthMaps(store);
+  return store;
 }
 
 function getStore(): InternalStore {
+  const adapter = getPersistenceAdapter();
   if (!globalThis.__agentPassportStore) {
-    globalThis.__agentPassportStore = createInitialStore();
+    const loaded = adapter.load();
+    if (loaded && loaded.root?.pubkey) {
+      globalThis.__agentPassportStore = hydrateStore(loaded, adapter);
+    } else {
+      const initial = createInitialStore();
+      globalThis.__agentPassportStore = initial;
+      persistStore(initial);
+    }
   }
   const s = globalThis.__agentPassportStore;
   if (!s.roles) s.roles = createDefaultRoles(s.vault.github_default_repo);
   if (!s.humans) s.humans = createDefaultHumans();
   if (!s.connectedCimdClients) s.connectedCimdClients = new Map();
   if (!s.upstreamMcpServers) s.upstreamMcpServers = new Map();
-  if (!s.oauth) s.oauth = createEmptyOAuthStore();
-  if (!s.oauth.registeredClients) s.oauth.registeredClients = new Map();
-  if (!s.oauth.refreshTokens) s.oauth.refreshTokens = new Map();
+  if (!s.oauth) {
+    s.oauth = createEmptyOAuthStore();
+    bindPersistingOAuthMaps(s);
+  }
+  if (!(s.oauth.registeredClients instanceof PersistingMap)) {
+    bindPersistingOAuthMaps(s);
+  }
   if (!s.statusReasons) s.statusReasons = new Map();
   if (!s.passportUsage) s.passportUsage = new Map();
   if (!s.passportTaints) s.passportTaints = new Map();
@@ -996,6 +1419,7 @@ function cascadeStatusChange(
     syncEmbeddedStatuses(passport, affectedSet, targetStatus);
   }
 
+  persistStore(s);
   return affectedIds;
 }
 
@@ -1090,17 +1514,25 @@ export function getStateSnapshot(): SystemStateSnapshot {
   };
 }
 
+function readAllowedUpstreamEnvSecret(secretEnv?: string): string {
+  if (!secretEnv || !secretEnv.startsWith("AP_UPSTREAM_SECRET_")) {
+    return "";
+  }
+  return process.env[secretEnv]?.trim() ?? "";
+}
+
 export function toUpstreamMcpSummary(
   server: StoredUpstreamMcpServer
 ): UpstreamMcpServerSummary {
   const effectiveSecret =
-    server.auth_header ||
-    (server.secret_env ? process.env[server.secret_env] ?? "" : "");
+    server.auth_header || readAllowedUpstreamEnvSecret(server.secret_env);
   return {
     upstream_id: server.upstream_id,
     display_name: server.display_name,
     url: server.url,
     domain: server.domain,
+    auth_header_name: server.auth_header_name || "Authorization",
+    ...(server.secret_env ? { secret_env: server.secret_env } : {}),
     has_auth_header: Boolean(effectiveSecret),
     auth_header_masked: effectiveSecret
       ? maskToken(effectiveSecret)
@@ -1140,19 +1572,25 @@ export function listStoredUpstreamMcpServers(): StoredUpstreamMcpServer[] {
 export function upsertUpstreamMcpServer(
   server: StoredUpstreamMcpServer
 ): UpstreamMcpServerSummary {
-  getStore().upstreamMcpServers.set(server.upstream_id, server);
+  const s = getStore();
+  s.upstreamMcpServers.set(server.upstream_id, server);
+  persistStore(s);
   return toUpstreamMcpSummary(server);
 }
 
 export function deleteUpstreamMcpServer(upstreamId: string): boolean {
-  return getStore().upstreamMcpServers.delete(upstreamId);
+  const s = getStore();
+  const deleted = s.upstreamMcpServers.delete(upstreamId);
+  if (deleted) {
+    persistStore(s);
+  }
+  return deleted;
 }
 
 export function listAllUpstreamSecrets(): string[] {
   const secrets: string[] = [];
   for (const s of getStore().upstreamMcpServers.values()) {
-    const val =
-      s.auth_header || (s.secret_env ? process.env[s.secret_env] ?? "" : "");
+    const val = s.auth_header || readAllowedUpstreamEnvSecret(s.secret_env);
     if (val) {
       secrets.push(val);
       // Also guard bare token if stored as "Bearer <token>"
@@ -1220,6 +1658,7 @@ export function upsertRole(role: AgentRole): AgentRole {
   };
   s.roles.set(normalized.role_id, normalized);
   syncAgentsBoundToRole(normalized.role_id);
+  persistStore(s);
   return normalized;
 }
 
@@ -1272,19 +1711,34 @@ export function updateCustomRole(
   if (!existing) return undefined;
 
   const nextVersion = (existing.version ?? 1) + 1;
-  const nextScope: CapabilityScope = patch.ceiling_scope
-    ? {
-        ...existing.ceiling_scope,
-        ...patch.ceiling_scope,
+  const mergeOptionalScope = <T extends Record<string, unknown>>(
+    base: T,
+    patchObj: Record<string, unknown>
+  ): T => {
+    const merged: Record<string, unknown> = { ...base };
+    for (const [k, v] of Object.entries(patchObj)) {
+      if (v === null || v === undefined) {
+        delete merged[k];
+      } else {
+        merged[k] = v;
       }
+    }
+    return merged as T;
+  };
+
+  const nextScope: CapabilityScope = patch.ceiling_scope
+    ? mergeOptionalScope(
+        existing.ceiling_scope as unknown as Record<string, unknown>,
+        patch.ceiling_scope as unknown as Record<string, unknown>
+      ) as unknown as CapabilityScope
     : existing.ceiling_scope;
 
   const nextRestrictions =
     patch.scope_restrictions !== undefined
-      ? {
-          ...(existing.scope_restrictions ?? {}),
-          ...patch.scope_restrictions,
-        }
+      ? (mergeOptionalScope(
+          (existing.scope_restrictions ?? {}) as Record<string, unknown>,
+          patch.scope_restrictions as Record<string, unknown>
+        ) as Partial<CapabilityScope>)
       : existing.scope_restrictions;
 
   const updated: AgentRole = {
@@ -1315,6 +1769,7 @@ export function updateCustomRole(
 
   s.roles.set(roleId, updated);
   syncAgentsBoundToRole(roleId);
+  persistStore(s);
   return updated;
 }
 
@@ -1349,6 +1804,7 @@ export function deleteRole(roleId: string): boolean {
       agent.policy_version = (agent.policy_version ?? 1) + 1;
     }
   }
+  persistStore(s);
   return true;
 }
 
@@ -1435,6 +1891,7 @@ export function assignAgentRoles(
   agent.policy_version = (agent.policy_version ?? 1) + 1;
 
   const effective = effectivePermissionsOf(agent, s.roles);
+  persistStore(s);
 
   return { ok: true, agent, effective };
 }
@@ -1451,10 +1908,12 @@ export function setAgentStatus(
   agentId: string,
   status: AgentStatus
 ): StoredAgent | undefined {
-  const agent = getStore().agents.get(agentId);
+  const s = getStore();
+  const agent = s.agents.get(agentId);
   if (!agent) return undefined;
   agent.status = status;
   agent.policy_version = (agent.policy_version ?? 1) + 1;
+  persistStore(s);
   return agent;
 }
 
@@ -1572,6 +2031,7 @@ export function upsertCimdAgent(input: {
     verified_at: Date.now(),
   });
 
+  persistStore(s);
   return agent;
 }
 
@@ -1658,6 +2118,7 @@ export function registerAgent(input: CreateAgentInput): {
     ...(cleanRules.length > 0 ? { house_rules: cleanRules } : {}),
   };
   s.agents.set(id, stored);
+  persistStore(s);
 
   const { privkey: _priv, ...publicProfile } = stored;
   return {
@@ -1671,7 +2132,8 @@ export function updateAgentHouseRules(
   agentId: string,
   houseRules: readonly string[]
 ): StoredAgent | undefined {
-  const agent = getStore().agents.get(agentId);
+  const s = getStore();
+  const agent = s.agents.get(agentId);
   if (!agent) return undefined;
   const cleaned = Array.from(
     new Set(
@@ -1682,6 +2144,7 @@ export function updateAgentHouseRules(
   );
   agent.house_rules = cleaned;
   agent.policy_version = (agent.policy_version ?? 1) + 1;
+  persistStore(s);
   return agent;
 }
 
@@ -1707,6 +2170,7 @@ export function registerSubAgent(
       existing.role_ids = roleIds;
       existing.role_id = roleIds[0];
     }
+    persistStore(s);
     return existing;
   }
   const hasExternalKey = Boolean(pubkey?.trim());
@@ -1727,11 +2191,14 @@ export function registerSubAgent(
     is_sub_agent: true,
   };
   s.agents.set(subAgentId, agent);
+  persistStore(s);
   return agent;
 }
 
 export function savePassport(passport: AgentPassport): void {
-  getStore().passports.set(passport.passport_id, passport);
+  const s = getStore();
+  s.passports.set(passport.passport_id, passport);
+  persistStore(s);
 }
 
 export function getPassport(passportId: string): AgentPassport | undefined {
@@ -1870,6 +2337,7 @@ export function appendTrace(trace: TraceEvent, requestText?: string): void {
   Object.assign(trace, sealEvent(trace, s.traces[0], s.root.privkey));
   s.traces.unshift(trace);
   if (requestText) s.requestTexts.set(trace.trace_id, requestText);
+  persistStore(s);
 }
 
 export function getRequestText(traceId: string): string | undefined {
@@ -1886,7 +2354,9 @@ export interface PendingPassport {
 }
 
 export function savePendingPassport(traceId: string, draft: PendingPassport): void {
-  getStore().pendingPassports.set(traceId, draft);
+  const s = getStore();
+  s.pendingPassports.set(traceId, draft);
+  persistStore(s);
 }
 
 export function getPendingPassport(traceId: string): PendingPassport | undefined {
@@ -1897,13 +2367,16 @@ export function dropPendingPassport(traceId: string): void {
   const s = getStore();
   s.pendingPassports.delete(traceId);
   s.approvalVotes.delete(traceId);
+  persistStore(s);
 }
 
 export function savePendingApproval(
   traceId: string,
   req: ExecutionRequest
 ): void {
-  getStore().pendingApprovals.set(traceId, req);
+  const s = getStore();
+  s.pendingApprovals.set(traceId, req);
+  persistStore(s);
 }
 
 export function getPendingApproval(traceId: string): ExecutionRequest | undefined {
@@ -1918,6 +2391,7 @@ export function popPendingApproval(
   if (req) {
     s.pendingApprovals.delete(traceId);
     s.approvalVotes.delete(traceId);
+    persistStore(s);
   }
   return req;
 }
@@ -1940,6 +2414,7 @@ export function recordApprovalVote(
     s.approvalVotes.set(traceId, votes);
   }
   votes.add(approverId);
+  persistStore(s);
   const approvers = Array.from(votes);
   return {
     approved_count: approvers.length,
@@ -1992,6 +2467,7 @@ export function recordPassportUsage(
       : undefined;
     current = current.parent_passport ?? storedParent;
   }
+  persistStore(s);
 }
 
 /** Undoes recordPassportUsage when the action it reserved for failed. */
@@ -2004,6 +2480,7 @@ export function releasePassportUsage(passport: AgentPassport, amountCents = 0): 
       u.spent_cents = Math.max(0, u.spent_cents - amountCents);
     }
   }
+  persistStore(s);
 }
 
 /**
@@ -2050,6 +2527,7 @@ export function consumeNonce(
   }
 
   s.seenNonces.set(trimmed, now);
+  persistStore(s);
   return { ok: true };
 }
 
@@ -2089,6 +2567,7 @@ export function recordDenialStrike(
     };
   }
 
+  persistStore(s);
   return {
     strikes: recent.length,
     auto_quarantined: false,
@@ -2099,12 +2578,14 @@ export function recordDenialStrike(
 export function recordActionJournal(
   entry: Omit<ActionJournalEntry, "entry_id" | "rolled_back">
 ): ActionJournalEntry {
+  const s = getStore();
   const full: ActionJournalEntry = {
     ...entry,
     entry_id: `act_${crypto.randomUUID()}`,
     rolled_back: false,
   };
-  getStore().actionJournal.unshift(full);
+  s.actionJournal.unshift(full);
+  persistStore(s);
   return full;
 }
 
@@ -2118,9 +2599,11 @@ export function getActionJournalForPassports(
 }
 
 export function markJournalEntryRolledBack(entryId: string): void {
-  const entry = getStore().actionJournal.find((e) => e.entry_id === entryId);
+  const s = getStore();
+  const entry = s.actionJournal.find((e) => e.entry_id === entryId);
   if (entry) {
     entry.rolled_back = true;
+    persistStore(s);
   }
 }
 
@@ -2128,13 +2611,15 @@ export function creditPagosBalance(amount_cents: number): {
   ok: boolean;
   remaining_cents: number;
 } {
-  const v = getStore().vault;
+  const s = getStore();
+  const v = s.vault;
   if (!Number.isFinite(amount_cents) || Math.floor(amount_cents) <= 0) {
     return { ok: false, remaining_cents: v.pagos_balance_cents };
   }
   const amount = Math.floor(amount_cents);
   v.pagos_balance_cents += amount;
   v.pagos_spent_cents = Math.max(0, v.pagos_spent_cents - amount);
+  persistStore(s);
   return { ok: true, remaining_cents: v.pagos_balance_cents };
 }
 
@@ -2160,6 +2645,7 @@ export function recordPassportTaint(
   // Keep latest 5 external reads per passport to bound memory
   if (list.length > 5) list.splice(0, list.length - 5);
   s.passportTaints.set(passportId, list);
+  persistStore(s);
 }
 
 /**
@@ -2228,6 +2714,7 @@ export function updateVaultConfig(input: VaultUpdateInput): SystemStateSnapshot 
       input.update_house_rules.house_rules
     );
   }
+  persistStore(s);
   return getStateSnapshot();
 }
 
@@ -2264,7 +2751,8 @@ export function debitPagosBalance(amount_cents: number): {
   ok: boolean;
   remaining_cents: number;
 } {
-  const v = getStore().vault;
+  const s = getStore();
+  const v = s.vault;
   if (!Number.isFinite(amount_cents) || Math.floor(amount_cents) <= 0) {
     return { ok: false, remaining_cents: v.pagos_balance_cents };
   }
@@ -2274,11 +2762,16 @@ export function debitPagosBalance(amount_cents: number): {
   }
   v.pagos_balance_cents -= amount;
   v.pagos_spent_cents += amount;
+  persistStore(s);
   return { ok: true, remaining_cents: v.pagos_balance_cents };
 }
 
 export function resetStore(): void {
   const existingToken = globalThis.__agentPassportStore?.vault.github_token;
-  globalThis.__agentPassportStore = createInitialStore(existingToken);
+  const adapter = getPersistenceAdapter();
+  adapter.clear();
+  const next = createInitialStore(existingToken);
+  globalThis.__agentPassportStore = next;
+  persistStore(next);
   scheduleFlush();
 }

@@ -19,6 +19,9 @@ dist/
 .env.local
 .env.*.local
 
+# Agent Passport local encrypted persistence data
+.passport-data/
+
 # OS / Editor
 .DS_Store
 *.log

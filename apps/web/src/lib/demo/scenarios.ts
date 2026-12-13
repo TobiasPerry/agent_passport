@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   ProviderSchema,
   type AgentPassport,
@@ -169,6 +170,8 @@ async function exec(
     action,
     resource,
     params: {},
+    nonce: randomUUID(),
+    request_timestamp: Date.now(),
     ...extra,
   };
   const request_signature = signExecutionRequest(payload, agent.privkey);

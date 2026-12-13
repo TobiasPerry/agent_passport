@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { identifyHuman } from "@agent-passport/core/auth/identify";
 import { getHuman } from "@agent-passport/core/store";
-import { COOKIE, loginRequired, signedIn } from "@/lib/session";
+import { COOKIE, SSO_COOKIE, loginRequired, signedIn } from "@/lib/session";
 
 // OWNED BY: DEV 2. The form at /login posts here. An empty key signs out.
 export const runtime = "nodejs";
@@ -41,6 +41,15 @@ export async function POST(request: Request) {
     path: "/",
     maxAge: person ? 12 * 3600 : 0,
   });
+  if (!person) {
+    res.cookies.set(SSO_COOKIE, "", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 0,
+    });
+  }
   return res;
 }
 

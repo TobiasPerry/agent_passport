@@ -35,9 +35,11 @@ export function createPkcePair(): PkcePair {
  * endpoint (401 -> RFC 9728 PRM -> RFC 8414 Authorization Server Metadata).
  */
 export async function discoverMcpAuth(
-  mcpUrl: string
+  mcpUrl: string,
+  options?: { fetchImpl?: typeof fetch }
 ): Promise<DiscoveredMcpAuth> {
-  const probe = await fetch(mcpUrl, {
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+  const probe = await fetchImpl(mcpUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
@@ -58,7 +60,7 @@ export async function discoverMcpAuth(
   }
 
   const resourceMetadataUrl = match[1];
-  const prmRes = await fetch(resourceMetadataUrl, {
+  const prmRes = await fetchImpl(resourceMetadataUrl, {
     headers: { Accept: "application/json" },
   });
   if (!prmRes.ok) {
@@ -78,7 +80,7 @@ export async function discoverMcpAuth(
   }
 
   const asUrl = `${authServer.replace(/\/$/, "")}/.well-known/oauth-authorization-server`;
-  const asRes = await fetch(asUrl, { headers: { Accept: "application/json" } });
+  const asRes = await fetchImpl(asUrl, { headers: { Accept: "application/json" } });
   if (!asRes.ok) {
     throw new Error(
       `Failed to fetch Authorization Server Metadata (${asRes.status})`
@@ -137,6 +139,7 @@ export async function exchangeCodeForMcpToken(input: {
   resource: string;
   codeVerifier: string;
   clientAssertion?: string;
+  fetchImpl?: typeof fetch;
 }): Promise<{
   access_token: string;
   token_type: "Bearer";
@@ -146,6 +149,7 @@ export async function exchangeCodeForMcpToken(input: {
   agent_id: string;
   role_id: string;
 }> {
+  const fetchImpl = input.fetchImpl ?? globalThis.fetch;
   const form = new URLSearchParams({
     grant_type: "authorization_code",
     code: input.code,
@@ -163,7 +167,7 @@ export async function exchangeCodeForMcpToken(input: {
     form.set("client_assertion", input.clientAssertion);
   }
 
-  const res = await fetch(input.tokenEndpoint, {
+  const res = await fetchImpl(input.tokenEndpoint, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: form.toString(),

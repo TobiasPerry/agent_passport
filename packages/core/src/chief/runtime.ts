@@ -19,8 +19,23 @@ import {
 import { executeVaultAction } from "../vault/connectors";
 import { asPerson, identifyAgent, type Who } from "../auth/identify";
 import { signedText } from "../crypto/passport";
+import { dispatchApprovalNotification } from "../approvals/notify";
+import { recordApprovalResolution } from "../approvals/waiter";
 import { decidePassport } from "./issuance";
 import { judgeAction } from "./judge";
+
+export {
+  dispatchApprovalNotification,
+  verifySlackSignature,
+  type ApprovalNotificationParams,
+  type VerifySlackSignatureInput,
+} from "../approvals/notify";
+export {
+  getApprovalResolution,
+  recordApprovalResolution,
+  waitForApprovalResolution,
+  type ApprovalResolutionPayload,
+} from "../approvals/waiter";
 
 // ============================================================================
 // OWNED BY: DEV 2 (see DEV2_CHIEF_AGENTS.md)
@@ -168,6 +183,22 @@ export async function verifyAndExecute(
   if (final === "ESCALATE") {
     const trace = record(req, "EXECUTE", "PENDING_APPROVAL", deterministic, { ...who, semantic });
     savePendingApproval(trace.trace_id, req);
+    const reasons = [
+      ...deterministic.reasons,
+      ...(semantic.explanation ? [semantic.explanation] : []),
+    ];
+    void dispatchApprovalNotification({
+      trace_id: trace.trace_id,
+      agent_id: p.subject_agent_id,
+      passport_id: p.passport_id,
+      provider: req.provider,
+      action: req.action,
+      resource: req.resource,
+      amount_cents: req.amount_cents,
+      reasons,
+      semantic_explanation: semantic.explanation,
+      mandate_intent: p.mandate_intent,
+    });
     return { httpStatus: 200, trace };
   }
 
@@ -210,7 +241,19 @@ export async function resolveApprovalDecision(
   });
 
   const passport = decidePassport(traceId, decision, approverId);
-  if (passport) return { trace: passport };
+  if (passport) {
+    if (passport.status !== "PENDING_APPROVAL") {
+      recordApprovalResolution(traceId, {
+        trace_id: traceId,
+        status: passport.status,
+        decision,
+        approver_id: approverId,
+        resolved_at: Date.now(),
+        trace: passport,
+      });
+    }
+    return { trace: passport };
+  }
 
   const answer = { ref_trace_id: traceId, ...asPerson(approverId) };
   const req = getPendingApproval(traceId);
@@ -231,7 +274,16 @@ export async function resolveApprovalDecision(
 
   if (decision === "REJECT") {
     popPendingApproval(traceId);
-    return { trace: record(req, "APPROVE", "BLOCKED", det("DENY", `Refused by ${approverId}`), answer) };
+    const trace = record(req, "APPROVE", "BLOCKED", det("DENY", `Refused by ${approverId}`), answer);
+    recordApprovalResolution(traceId, {
+      trace_id: traceId,
+      status: "BLOCKED",
+      decision: "REJECT",
+      approver_id: approverId,
+      resolved_at: Date.now(),
+      trace,
+    });
+    return { trace };
   }
 
   // Time has passed since the request arrived, so every fixed rule must still hold. The sender was
@@ -239,7 +291,16 @@ export async function resolveApprovalDecision(
   const policy = evaluateDeterministicPolicy(req, { recheck: true, skipRequestSignature: true });
   if (policy.verdict === "DENY") {
     popPendingApproval(traceId);
-    return { trace: record(req, "APPROVE", "BLOCKED", det("DENY", policy.reasons.join("; ")), answer) };
+    const trace = record(req, "APPROVE", "BLOCKED", det("DENY", policy.reasons.join("; ")), answer);
+    recordApprovalResolution(traceId, {
+      trace_id: traceId,
+      status: "BLOCKED",
+      decision,
+      approver_id: approverId,
+      resolved_at: Date.now(),
+      trace,
+    });
+    return { trace };
   }
   const vote = recordApprovalVote(traceId, approverId, policy.required_approvals);
   if (!vote.quorum_met) {
@@ -249,12 +310,22 @@ export async function resolveApprovalDecision(
   popPendingApproval(traceId); // before executing, so a second click can't run it twice
 
   const execution = await run(req, policy);
+  const status = execution.ok ? "APPROVED" : "BLOCKED";
   const trace = record(
     req,
     "APPROVE",
-    execution.ok ? "APPROVED" : "BLOCKED",
+    status,
     det(execution.ok ? "ALLOW" : "DENY", `Approved by ${vote.approvers.join(" and ")}`),
     { ...answer, result_preview: execution.summary, external_url: execution.external_url }
   );
+  recordApprovalResolution(traceId, {
+    trace_id: traceId,
+    status,
+    decision: "APPROVE",
+    approver_id: approverId,
+    resolved_at: Date.now(),
+    trace,
+    execution,
+  });
   return { trace, execution };
 }
