@@ -22,7 +22,7 @@ import {
   type McpClientGuide,
 } from "@/lib/agentMeta";
 
-type Step = "choose" | "guide" | "done";
+export type Step = "choose" | "guide" | "done";
 type Choice = (typeof CONNECTABLE_AGENT_IDS)[number] | "other";
 export type Freedom = "Cautious" | "Balanced" | "Autonomous";
 type ProtocolTab = "mcp" | "sdk" | "http";
@@ -86,7 +86,7 @@ function CopyField({ value, label }: { value: string; label: string }) {
   );
 }
 
-function CodeBlock({ code, label, caption }: { code: string; label: string; caption?: string }) {
+export function CodeBlock({ code, label, caption }: { code: string; label: string; caption?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="overflow-hidden rounded-[10px] bg-ink">
@@ -117,11 +117,20 @@ function CodeBlock({ code, label, caption }: { code: string; label: string; capt
   );
 }
 
-function StepRail({ step, agentName }: { step: Step; agentName: string | null }) {
+export function StepRail({
+  step,
+  agentName,
+  last = ["Issue passport", "Passport issued"],
+}: {
+  step: Step;
+  agentName: string | null;
+  /** The third step's name before and after it is reached. */
+  last?: [string, string];
+}) {
   const items: { key: Step; label: string }[] = [
     { key: "choose", label: agentName && step !== "choose" ? agentName : "Choose agent" },
     { key: "guide", label: step === "done" ? "Set up" : "Set it up" },
-    { key: "done", label: step === "done" ? "Passport issued" : "Issue passport" },
+    { key: "done", label: step === "done" ? last[1] : last[0] },
   ];
   const index = items.findIndex((i) => i.key === step);
   return (
@@ -153,7 +162,7 @@ function StepRail({ step, agentName }: { step: Step; agentName: string | null })
   );
 }
 
-function GuideStep({
+export function GuideStep({
   n,
   title,
   hint,
@@ -921,7 +930,7 @@ export function ConnectFlow({
   );
 }
 
-function CeilingSummary({
+export function CeilingSummary({
   agentName,
   ceiling,
 }: {

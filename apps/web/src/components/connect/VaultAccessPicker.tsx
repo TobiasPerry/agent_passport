@@ -62,8 +62,11 @@ export function VaultAccessPicker({
     ...VAULT_KEY_IDS.map((id) => ({ kind: "key" as const, id })),
     ...upstreams.filter((u) => u.enabled).map((upstream) => ({ kind: "system" as const, upstream })),
   ];
-  const offered = all.filter((e) => hasAccess(grantable, e));
-  const outside = all.filter((e) => !hasAccess(grantable, e));
+  // Roles decide which built-in keys an agent could ever hold. What you added to the vault
+  // yourself is yours to hand out, so every connected system can be switched on or off here.
+  const offerable = (e: VaultEntry) => e.kind === "system" || hasAccess(grantable, e);
+  const offered = all.filter(offerable);
+  const outside = all.filter((e) => !offerable(e));
   const onCount = offered.filter((e) => hasAccess(scope, e)).length;
 
   const nameOf = (e: VaultEntry) => (e.kind === "key" ? KEYS[e.id].name : e.upstream.display_name);
@@ -140,7 +143,7 @@ export function VaultAccessPicker({
       <p className="text-[13px] leading-[19px] text-muted" aria-live="polite">
         {onCount === 0
           ? `With nothing on, ${agentName} can't get a passport.`
-          : `${onCount} of ${offered.length} on. Changes apply right away, also to passports ${agentName} already holds.`}
+          : `${onCount} of ${offered.length} on. ${agentName} can only ask for passports that draw on these. Changes apply right away, also to passports it already holds.`}
         {outside.length > 0 && ` Not in its role: ${outside.map(nameOf).join(", ")}.`}
       </p>
     </div>

@@ -1,7 +1,8 @@
 "use client";
 
 // OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
-import { Activity, BookOpen, Bot, Check, Code2, Globe, Lock, LogIn, Plus } from "lucide-react";
+import Link from "next/link";
+import { Activity, BookOpen, Bot, Check, Code2, FileText, Globe, Lock, LogIn, Plus } from "lucide-react";
 
 export type ShellSection =
   | "passports"
@@ -127,6 +128,13 @@ export function Sidebar({
             Mock mode
           </span>
         )}
+        <Link
+          href="/docs"
+          className="flex items-center gap-2.5 px-2.5 text-[13px] font-medium text-muted hover:text-ink"
+        >
+          <FileText className="h-4 w-4" strokeWidth={1.5} />
+          Documentation
+        </Link>
         <button
           type="button"
           onClick={onToggleDeveloperMode}
