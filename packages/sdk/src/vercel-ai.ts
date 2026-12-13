@@ -17,7 +17,7 @@ export function createPassportTools(
     github_create_issue: tool({
       description:
         "Create a GitHub issue in an authorized repository using your scoped Agent Passport.",
-      parameters: z.object({
+      inputSchema: z.object({
         repo: z.string().describe("Repository in owner/repo format"),
         title: z.string().describe("Issue title"),
         body: z.string().describe("Issue markdown body"),
@@ -40,7 +40,7 @@ export function createPassportTools(
     pagos_pay: tool({
       description:
         "Execute a payment through the central Pagos Vault within your Agent Passport spend limit.",
-      parameters: z.object({
+      inputSchema: z.object({
         merchant: z.string().describe("Merchant domain, e.g. vercel.com"),
         amount_cents: z.number().int().positive().describe("Amount in USD cents"),
         memo: z.string().describe("Reason for payment"),
