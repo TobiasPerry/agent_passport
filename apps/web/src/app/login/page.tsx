@@ -61,13 +61,13 @@ export default async function LoginPage({
         <h1 className="text-[34px] font-semibold leading-[1.1] tracking-[-0.03em]">
           {isSignedIn ? `Signed in as ${signedInName}` : "Sign in"}
         </h1>
-        <p className="text-[15px] leading-6 text-muted">
-          {isSignedIn
-            ? ssoSession
+        {isSignedIn && (
+          <p className="text-[15px] leading-6 text-muted">
+            {ssoSession
               ? `Signed in via ${ssoSession.provider === "github" ? "GitHub" : "OIDC SSO"}. What you approve, revoke or change is recorded under your name.`
-              : "What you approve, revoke or change is recorded under your name."
-            : "Mission Control needs a signed-in person. Use SSO or your key from HUMAN_KEYS (or the terminal running the server)."}
-        </p>
+              : "What you approve, revoke or change is recorded under your name."}
+          </p>
+        )}
       </div>
 
       {!isSignedIn && ssoErrorMessage && (
@@ -135,17 +135,6 @@ export default async function LoginPage({
             Sign in
           </button>
         </form>
-      )}
-
-      {!isSignedIn && !ssoConfig.anyEnabled && (
-        <p className="text-[12px] leading-5 text-muted">
-          GitHub &amp; OIDC SSO supported — set{" "}
-          <code className="font-mono text-ink">GITHUB_OAUTH_CLIENT_ID</code>/
-          <code className="font-mono text-ink">SECRET</code> or{" "}
-          <code className="font-mono text-ink">OIDC_ISSUER</code>/
-          <code className="font-mono text-ink">CLIENT_ID</code>/
-          <code className="font-mono text-ink">SECRET</code> to enable one-click sign-in.
-        </p>
       )}
 
       {isSignedIn && (
