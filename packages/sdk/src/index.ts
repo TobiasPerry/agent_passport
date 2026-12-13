@@ -118,6 +118,12 @@ export function createPassportAuthority(
           amount_cents: input.amount_cents,
           params: input.params ?? {},
           untrusted_context: input.untrusted_context,
+          // Single use, so a captured request can't be sent again. Left out when the caller
+          // signed the request, since it would not match their signature.
+          ...(!input.request_signature && {
+            nonce: crypto.randomUUID(),
+            request_timestamp: Date.now(),
+          }),
         })
       );
       const request_signature =

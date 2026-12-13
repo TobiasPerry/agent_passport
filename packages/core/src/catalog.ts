@@ -172,3 +172,37 @@ export function serviceOf(resource: string): string {
   if (resource.includes(":") && SERVICES.has(prefix)) return prefix;
   return resource.includes("/") ? "github" : "pagos";
 }
+
+// Fixed checks on one request. `malformed` is kept apart because an honest agent gets shapes
+// wrong too, so it blocks without counting as probing.
+export function catalogCheck(req: {
+  provider: string;
+  action: string;
+  resource: string;
+  amount_cents?: number;
+  params: Record<string, unknown>;
+}): { deny: string[]; malformed: string[]; human: string[] } {
+  const deny: string[] = [];
+  const malformed: string[] = [];
+  const human: string[] = [];
+  const def = actionDef(req.action);
+  if (!def) deny.push(`Action '${req.action}' is not in the catalog`);
+  if (!req.action.startsWith(`${req.provider}:`)) {
+    deny.push(`Action '${req.action}' does not belong to provider '${req.provider}'`);
+  }
+  if (req.resource !== "*" && serviceOf(req.resource) !== req.provider) {
+    deny.push(`Resource '${req.resource}' does not belong to '${req.provider}'`);
+  }
+  if (def?.kind === "spend" && !((req.amount_cents ?? 0) > 0)) {
+    malformed.push(`${req.action} requires amount_cents > 0`);
+  }
+  const params = def?.params.safeParse(req.params);
+  if (params && !params.success) {
+    const { path, message } = params.error.issues[0];
+    malformed.push(`Invalid details for '${req.action}': ${path.join(".")} ${message}`);
+  }
+  const extra = params?.success ? def?.rules?.(req.resource, params.data) : undefined;
+  if (extra?.deny) deny.push(extra.deny);
+  if (extra?.human) human.push(extra.human);
+  return { deny, malformed, human };
+}

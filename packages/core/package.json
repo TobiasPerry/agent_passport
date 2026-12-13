@@ -21,7 +21,8 @@
     "typecheck": "tsc --noEmit",
     "eval:judge": "tsx evals/run.ts",
     "eval:scopes": "tsx evals/scopes.ts",
-    "check:vault": "tsx evals/vault.ts"
+    "check:vault": "tsx evals/vault.ts",
+    "check:policy": "tsx evals/policy.ts"
   },
   "dependencies": {
     "@agent-passport/contracts": "*",

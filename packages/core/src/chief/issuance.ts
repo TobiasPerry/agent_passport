@@ -67,7 +67,7 @@ export const PERMISSION_SETS: Record<string, { actions: string[]; need: string; 
   },
   "pr-opener": {
     actions: [...READ_CODE, "github:open_pr"],
-    need: "opening a pull request or proposing a code change",
+    need: "opening a pull request (PR), which the task mentions",
     keywords: /\b(pull request|PR)\b/i,
   },
   "slack-reader": {
@@ -325,14 +325,13 @@ export async function delegateSubPassport(input: PassportDelegateInput): Promise
   if (!parentAgent) return fail([`Parent agent '${parent.subject_agent_id}' not found`]);
 
   const r = input.requested_scope ?? {};
+  const hop = { isDelegationHop: true };
+  const depth = parent.scope.max_delegation_depth;
+  // What was not asked for is inherited, so only what was asked for can exceed the parent.
   const subset = isStrictSubset(
-    {
-      providers: r.providers ?? [],
-      actions: r.actions ?? [],
-      allowed_resources: r.allowed_resources ?? [],
-      max_spend_cents: r.max_spend_cents ?? 0,
-    },
-    parent.scope
+    { ...parent.scope, ...(depth !== undefined && { max_delegation_depth: depth - 1 }), ...r },
+    parent.scope,
+    hop
   );
   if (!subset.ok) return fail(["Escalation attempt", ...subset.reasons]);
 
@@ -358,6 +357,7 @@ export async function delegateSubPassport(input: PassportDelegateInput): Promise
   const scope = normalise(
     intersectScope(
       {
+        ...r,
         providers: r.providers ?? providersOf(actions),
         actions,
         allowed_resources: r.allowed_resources ?? filled.allowed_resources,
@@ -365,7 +365,8 @@ export async function delegateSubPassport(input: PassportDelegateInput): Promise
         human_approval_above_cents:
           r.human_approval_above_cents ?? filled.human_approval_above_cents,
       },
-      parent.scope
+      parent.scope,
+      hop
     )
   );
   if (isEmpty(scope)) {

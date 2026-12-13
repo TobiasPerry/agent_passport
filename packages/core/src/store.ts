@@ -529,6 +529,10 @@ export function savePendingApproval(
   getStore().pendingApprovals.set(traceId, req);
 }
 
+export function getPendingApproval(traceId: string): ExecutionRequest | undefined {
+  return getStore().pendingApprovals.get(traceId);
+}
+
 export function popPendingApproval(
   traceId: string
 ): ExecutionRequest | undefined {
@@ -610,6 +614,18 @@ export function recordPassportUsage(
       ? s.passports.get(parentId)
       : undefined;
     current = current.parent_passport ?? storedParent;
+  }
+}
+
+/** Undoes recordPassportUsage when the action it reserved for failed. */
+export function releasePassportUsage(passport: AgentPassport, amountCents = 0): void {
+  const s = getStore();
+  for (let p: AgentPassport | undefined = passport; p; p = p.parent_passport) {
+    const u = s.passportUsage.get(p.passport_id);
+    if (u) {
+      u.calls = Math.max(0, u.calls - 1);
+      u.spent_cents = Math.max(0, u.spent_cents - amountCents);
+    }
   }
 }
 

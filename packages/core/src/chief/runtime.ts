@@ -1,19 +1,16 @@
 import { randomUUID } from "node:crypto";
-import type {
-  AgentPassport,
-  ExecutionRequest,
-  ExecutionResult,
-  TraceEvent,
-  Verdict,
-} from "@agent-passport/contracts";
-import { actionDef, serviceOf } from "../catalog";
-import { verifyPassportChain, verifyRequestSignature } from "../crypto/passport";
+import type { ExecutionRequest, ExecutionResult, TraceEvent, Verdict } from "@agent-passport/contracts";
+import { checkQuotas, evaluateDeterministicPolicy, type DeterministicPolicyResult } from "../policy/enforce";
 import {
   appendTrace,
+  getPendingApproval,
   getRootKeys,
   isChainActive,
   popPendingApproval,
   quarantinePassport,
+  recordApprovalVote,
+  recordPassportUsage,
+  releasePassportUsage,
   savePendingApproval,
 } from "../store";
 import { executeVaultAction } from "../vault/connectors";
@@ -27,33 +24,6 @@ import { judgeAction } from "./judge";
 
 const RANK: Record<Verdict, number> = { ALLOW: 0, ESCALATE: 1, DENY: 2 };
 const strictest = (a: Verdict, b: Verdict): Verdict => (RANK[a] >= RANK[b] ? a : b);
-
-declare global {
-  // eslint-disable-next-line no-var
-  var __agentPassportSpend: Map<string, number> | undefined;
-}
-
-// Cents spent per passport. On globalThis, like the store, so every API route shares it.
-const spend = () => (globalThis.__agentPassportSpend ??= new Map<string, number>());
-const spentBy = (passportId: string) => spend().get(passportId) ?? 0;
-
-// A helper's spending also counts against every passport above it.
-const lineage = (p: AgentPassport): AgentPassport[] =>
-  p.parent_passport ? [p, ...lineage(p.parent_passport)] : [p];
-
-function overBudget(p: AgentPassport, amount: number): string | undefined {
-  if (!amount) return undefined;
-  const n = lineage(p).find((n) => spentBy(n.passport_id) + amount > n.scope.max_spend_cents);
-  return (
-    n &&
-    `Amount ${amount}c exceeds spend cap ${n.scope.max_spend_cents}c (${spentBy(n.passport_id)}c already spent` +
-      `${n === p ? "" : `, parent passport '${n.passport_id}'`})`
-  );
-}
-
-const addSpend = (p: AgentPassport, amount: number) => {
-  for (const n of lineage(p)) spend().set(n.passport_id, spentBy(n.passport_id) + amount);
-};
 
 function record(
   req: ExecutionRequest,
@@ -79,18 +49,19 @@ function record(
   return trace;
 }
 
-async function run(req: ExecutionRequest): Promise<ExecutionResult> {
+async function run(req: ExecutionRequest, policy: DeterministicPolicyResult): Promise<ExecutionResult> {
   const amount = req.amount_cents ?? 0;
+  if (policy.dry_run) return callVault(req, policy);
   // Check and reserve with no await in between, so parallel payments can't both pass.
-  const over = overBudget(req.passport, amount);
-  if (over) return { ok: false, summary: over };
-  addSpend(req.passport, amount);
-  const result = await callVault(req);
-  if (!result.ok) addSpend(req.passport, -amount);
+  const over = checkQuotas(req.passport, amount);
+  if (over.length) return { ok: false, summary: over.join("; ") };
+  recordPassportUsage(req.passport, amount);
+  const result = await callVault(req, policy);
+  if (!result.ok) releasePassportUsage(req.passport, amount);
   return result;
 }
 
-async function callVault(req: ExecutionRequest): Promise<ExecutionResult> {
+async function callVault(req: ExecutionRequest, policy: DeterministicPolicyResult): Promise<ExecutionResult> {
   try {
     return await executeVaultAction({
       provider: req.provider,
@@ -98,6 +69,13 @@ async function callVault(req: ExecutionRequest): Promise<ExecutionResult> {
       resource: req.resource,
       amount_cents: req.amount_cents,
       params: req.params,
+      dry_run: policy.dry_run,
+      provenance: {
+        passport_id: req.passport.passport_id,
+        agent_id: req.passport.subject_agent_id,
+        chain: policy.chain_ids,
+        root_principal: getRootKeys().principal,
+      },
     });
   } catch (e) {
     return { ok: false, summary: `Execution threw: ${e instanceof Error ? e.message : String(e)}` };
@@ -111,62 +89,13 @@ export async function verifyAndExecute(
   trace: TraceEvent;
   execution?: ExecutionResult;
 }> {
-  const t0 = performance.now();
   const p = req.passport;
-  const amount = req.amount_cents ?? 0;
-  const reasons: string[] = [];
-
-  const chain = verifyPassportChain(p, getRootKeys().pubkey);
-  if (!chain.valid) reasons.push("Passport chain invalid", ...chain.reasons);
-  if (!verifyRequestSignature(req)) reasons.push("Request signature invalid");
-  const active = isChainActive(p);
-  if (!active.active) reasons.push(active.reason ?? `Passport is ${active.status}`);
-  if (!p.scope.providers.includes(req.provider)) reasons.push(`Provider '${req.provider}' not in scope`);
-  if (!p.scope.actions.includes(req.action)) reasons.push(`Action '${req.action}' not in scope`);
-  if (!req.action.startsWith(`${req.provider}:`)) {
-    reasons.push(`Action '${req.action}' does not belong to provider '${req.provider}'`);
-  }
-  if (!p.scope.allowed_resources.includes("*") && !p.scope.allowed_resources.includes(req.resource)) {
-    reasons.push(`Resource '${req.resource}' not allowed`);
-  }
-  const def = actionDef(req.action);
-  if (!def) reasons.push(`Action '${req.action}' is not in the catalog`);
-  const params = def?.params.safeParse(req.params);
-  const extra = params?.success ? def?.rules?.(req.resource, params.data) : undefined;
-  if (extra?.deny) reasons.push(extra.deny);
-  if (params && !params.success) {
-    const { path, message } = params.error.issues[0];
-    reasons.push(`Invalid details for '${req.action}': ${path.join(".")} ${message}`);
-  }
-  if (req.resource !== "*" && serviceOf(req.resource) !== req.provider) {
-    reasons.push(`Resource '${req.resource}' does not belong to '${req.provider}'`);
-  }
-  const over = overBudget(p, amount);
-  if (over) reasons.push(over);
-  if (req.action === "pagos:pay" && amount <= 0) reasons.push("pagos:pay requires amount_cents > 0");
-
-  const detMs = () => performance.now() - t0;
-  if (reasons.length) {
-    const trace = record(req, "EXECUTE", "BLOCKED", {
-      verdict: "DENY",
-      reasons,
-      latency_ms: detMs(),
-    });
+  const policy = evaluateDeterministicPolicy(req, { contextIsJudged: true });
+  const deterministic = { verdict: policy.verdict, reasons: policy.reasons, latency_ms: policy.latency_ms };
+  if (policy.verdict === "DENY") {
+    const trace = record(req, policy.auto_quarantined ? "QUARANTINE" : "EXECUTE", "BLOCKED", deterministic);
     return { httpStatus: 403, trace };
   }
-
-  const above = p.scope.human_approval_above_cents;
-  const total = spentBy(p.passport_id) + amount; // so splitting a payment does not avoid approval
-  const human = [
-    above !== undefined && amount > 0 && total > above && `Total of ${total}c exceeds human approval threshold ${above}c`,
-    extra?.human,
-  ].filter((r): r is string => Boolean(r));
-  const detVerdict: Verdict = human.length ? "ESCALATE" : "ALLOW";
-  const deterministic: TraceEvent["deterministic"] = {
-    verdict: detVerdict,
-    reasons: human.length ? human : ["All deterministic checks passed"],
-    latency_ms: detMs(),
-  };
 
   let root = p;
   while (root.parent_passport) root = root.parent_passport;
@@ -176,12 +105,12 @@ export async function verifyAndExecute(
     provider: req.provider,
     action: req.action,
     resource: req.resource,
-    amount_cents: amount,
+    amount_cents: req.amount_cents ?? 0,
     params: req.params,
     untrusted_context: req.untrusted_context,
   });
 
-  const final = strictest(detVerdict, semantic.verdict);
+  const final = strictest(policy.verdict, semantic.verdict);
 
   if (final === "DENY") {
     if (semantic.injection_detected) {
@@ -218,7 +147,7 @@ export async function verifyAndExecute(
     return { httpStatus: 403, trace };
   }
 
-  const execution = await run(req);
+  const execution = await run(req, policy);
   const trace = record(req, "EXECUTE", execution.ok ? "APPROVED" : "BLOCKED", deterministic, {
     semantic,
     result_preview: execution.summary,
@@ -229,7 +158,8 @@ export async function verifyAndExecute(
 
 export async function resolveApprovalDecision(
   traceId: string,
-  decision: "APPROVE" | "REJECT"
+  decision: "APPROVE" | "REJECT",
+  approverId = "anonymous"
 ): Promise<{ trace: TraceEvent; execution?: ExecutionResult }> {
   const t0 = performance.now();
   const det = (verdict: Verdict, reason: string) => ({
@@ -238,7 +168,7 @@ export async function resolveApprovalDecision(
     latency_ms: performance.now() - t0,
   });
 
-  const req = popPendingApproval(traceId);
+  const req = getPendingApproval(traceId);
   if (!req) {
     const trace: TraceEvent = {
       trace_id: `tr_${randomUUID()}`,
@@ -254,22 +184,24 @@ export async function resolveApprovalDecision(
   }
 
   if (decision === "REJECT") {
+    popPendingApproval(traceId);
     return { trace: record(req, "APPROVE", "BLOCKED", det("DENY", `Human rejected pending trace '${traceId}'`)) };
   }
 
-  const active = isChainActive(req.passport);
-  if (!active.active) {
-    return {
-      trace: record(
-        req,
-        "APPROVE",
-        "BLOCKED",
-        det("DENY", active.reason ?? `Passport is ${active.status}`)
-      ),
-    };
+  // Time has passed since the request arrived, so every fixed rule must still hold.
+  const policy = evaluateDeterministicPolicy(req, { recheck: true });
+  if (policy.verdict === "DENY") {
+    popPendingApproval(traceId);
+    return { trace: record(req, "APPROVE", "BLOCKED", det("DENY", policy.reasons.join("; "))) };
   }
+  const vote = recordApprovalVote(traceId, approverId, policy.required_approvals);
+  if (!vote.quorum_met) {
+    const why = `Approved by ${vote.approved_count} of ${vote.required} (${vote.approvers.join(", ")}) for trace '${traceId}'`;
+    return { trace: record(req, "APPROVE", "PENDING_APPROVAL", det("ESCALATE", why)) };
+  }
+  popPendingApproval(traceId); // before executing, so a second click can't run it twice
 
-  const execution = await run(req);
+  const execution = await run(req, policy);
   const trace = record(
     req,
     "APPROVE",

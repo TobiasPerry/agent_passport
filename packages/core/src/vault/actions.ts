@@ -46,6 +46,16 @@ async function channelId(api: Api, target: string) {
 
 const LINEAR_ISSUE = `query($id: String!) { issue(id: $id) { id } }`;
 
+// Kill-switch rollback. `id` is what RUN returned as data.number.
+export const UNDO: Record<string, (api: Api, target: string, id: string) => Promise<string>> = {
+  "github:open_pr": async (api, repo, id) => {
+    const pr = await api(`/repos/${seg(repo)}/pulls/${id}`);
+    if (pr.merged) throw new Error(`Pull request #${id} on ${repo} was already merged`);
+    await api(`/repos/${seg(repo)}/pulls/${id}`, { method: "PATCH", body: { state: "closed" } });
+    return `Closed pull request #${id} on ${repo}`;
+  },
+};
+
 export const RUN: Record<
   string,
   (api: Api, target: string, params: any) => Promise<ExecutionResult>

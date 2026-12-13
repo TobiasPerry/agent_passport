@@ -249,6 +249,7 @@ export type RevokeInput = z.infer<typeof RevokeInputSchema>;
 
 export const ApprovalDecisionInputSchema = z.object({
   decision: z.enum(["APPROVE", "REJECT"]),
+  approver_id: z.string().min(1).max(100).optional(), // who is voting, for passports with require_approvals
 });
 export type ApprovalDecisionInput = z.infer<typeof ApprovalDecisionInputSchema>;
 

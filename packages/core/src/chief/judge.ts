@@ -314,6 +314,11 @@ export async function judgeAction(input: JudgeInput): Promise<JudgeVerdict & { l
     }
     verdict = raised;
   }
+  // The engine leaves outside content to this judge. With no judge, a person has to look.
+  if (input.untrusted_context?.trim() && actionDef(input.action)?.kind !== "read" && !mock) {
+    verdict = strictest(verdict, "ESCALATE");
+    note += " It was prompted by outside content that nobody has checked.";
+  }
   return done({
     ...base,
     verdict,

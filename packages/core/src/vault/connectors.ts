@@ -14,7 +14,7 @@ import {
   markJournalEntryRolledBack,
   recordActionJournal,
 } from "../store";
-import { RUN, type Api } from "./actions";
+import { RUN, UNDO, type Api } from "./actions";
 import { scanOutboundParams } from "./dlp";
 
 // ============================================================================
@@ -541,7 +541,8 @@ async function executeCatalogAction(
   action: string,
   resource: string,
   params: Record<string, unknown>,
-  dryRun: boolean
+  dryRun: boolean,
+  provenance?: VaultProvenance
 ): Promise<ExecutionResult> {
   const def = actionDef(action);
   const run = Object.hasOwn(RUN, action) ? RUN[action] : undefined;
@@ -553,9 +554,26 @@ async function executeCatalogAction(
   }
   if (dryRun) return { ok: true, summary: `[DRY-RUN] ${def.does(resource)}`, data: { mode: "dry_run" } };
   const token = getServiceToken(service);
-  if (!token) return { ok: true, summary: `[MOCK] ${def.does(resource)}`, data: { mode: "mock" } };
+  const journal = (mode: "mock" | "live", result: ExecutionResult) => {
+    if (provenance && def.kind !== "read") {
+      const id = result.data?.number ?? result.data?.id;
+      recordActionJournal({
+        timestamp: Date.now(),
+        passport_id: provenance.passport_id,
+        agent_id: provenance.agent_id,
+        provider: service,
+        action,
+        resource,
+        external_id: id === undefined ? undefined : String(id),
+        external_url: result.external_url,
+        mode,
+      });
+    }
+    return result;
+  };
+  if (!token) return journal("mock", { ok: true, summary: `[MOCK] ${def.does(resource)}`, data: { mode: "mock" } });
   try {
-    return await run(signedIn(service, token), target, params);
+    return journal("live", await run(signedIn(service, token), target, params));
   } catch (e) {
     return { ok: false, summary: e instanceof Error ? e.message : String(e) };
   }
@@ -632,7 +650,7 @@ export async function executeVaultAction(input: {
           },
         };
       default:
-        return executeCatalogAction(input.action, repo, input.params ?? {}, dryRun);
+        return executeCatalogAction(input.action, repo, input.params ?? {}, dryRun, input.provenance);
     }
   }
 
@@ -652,7 +670,7 @@ export async function executeVaultAction(input: {
     };
   }
 
-  return executeCatalogAction(input.action, input.resource, input.params ?? {}, dryRun);
+  return executeCatalogAction(input.action, input.resource, input.params ?? {}, dryRun, input.provenance);
 }
 
 /**
@@ -747,7 +765,26 @@ export async function rollbackPassportActions(
           summary: `[MOCK] Closed GitHub issue #${entry.external_id} on ${entry.resource}`,
         });
       }
+      continue;
     }
+
+    const what = actionDef(entry.action)?.does(entry.resource) ?? entry.action;
+    let ok = false;
+    let summary = `Can't be undone automatically: ${what}`;
+    if (entry.mode === "mock") {
+      ok = true;
+      summary = `[MOCK] Undid: ${what}`;
+    } else if (UNDO[entry.action] && entry.external_id) {
+      try {
+        const api = signedIn(entry.provider, getServiceToken(entry.provider));
+        summary = await UNDO[entry.action](api, entry.resource, entry.external_id);
+        ok = true;
+      } catch (e) {
+        summary = `Failed to undo: ${what}. ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+    if (ok) markJournalEntryRolledBack(entry.entry_id);
+    results.push({ entry_id: entry.entry_id, action: entry.action, ok, summary });
   }
 
   return results;
