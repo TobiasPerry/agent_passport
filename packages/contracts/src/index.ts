@@ -20,12 +20,35 @@ export const PassportStatusSchema = z.enum([
 ]);
 export type PassportStatus = z.infer<typeof PassportStatusSchema>;
 
+export const ParamRuleSchema = z.object({
+  action: z.string().min(1), // e.g. "github:create_issue" or "*"
+  required_labels: z.array(z.string()).optional(),
+  allowed_branch_prefixes: z.array(z.string()).optional(),
+  allowed_recipient_domains: z.array(z.string()).optional(),
+  blocked_patterns: z.array(z.string()).optional(),
+});
+export type ParamRule = z.infer<typeof ParamRuleSchema>;
+
+export const ValidHoursUtcSchema = z.object({
+  start: z.number().int().min(0).max(23),
+  end: z.number().int().min(0).max(24),
+});
+export type ValidHoursUtc = z.infer<typeof ValidHoursUtcSchema>;
+
 export const CapabilityScopeSchema = z.object({
   providers: z.array(ProviderSchema),
   actions: z.array(z.string()), // e.g. ["github:read_repo", "github:create_issue", "github:delete_repo", "pagos:pay"]
   allowed_resources: z.array(z.string()), // repos ("TobiasPerry/agent_passport") or merchants ("vercel.com") or "*"
   max_spend_cents: z.number().int().min(0),
   human_approval_above_cents: z.number().int().min(0).optional(),
+  max_spend_per_tx_cents: z.number().int().min(0).optional(),
+  max_calls: z.number().int().min(0).optional(),
+  max_delegation_depth: z.number().int().min(0).optional(),
+  valid_hours_utc: ValidHoursUtcSchema.optional(),
+  idle_ttl_seconds: z.number().int().positive().optional(),
+  dry_run: z.boolean().optional(),
+  require_approvals: z.number().int().min(1).max(10).optional(),
+  param_rules: z.array(ParamRuleSchema).optional(),
 });
 export type CapabilityScope = z.infer<typeof CapabilityScopeSchema>;
 
@@ -78,9 +101,43 @@ export const ExecutionRequestSchema = z.object({
   amount_cents: z.number().int().min(0).optional(),
   params: z.record(z.unknown()).default({}),
   untrusted_context: z.string().optional(),
+  nonce: z.string().min(1).optional(),
+  request_timestamp: z.number().int().optional(),
+  input_tainted: z.boolean().optional(),
   request_signature: z.string(), // Signed by subject agent's Ed25519 privkey
 });
 export type ExecutionRequest = z.infer<typeof ExecutionRequestSchema>;
+
+export const PassportUsageSchema = z.object({
+  calls: z.number().int().min(0),
+  spent_cents: z.number().int().min(0),
+  last_used_at: z.number().int().optional(),
+});
+export type PassportUsage = z.infer<typeof PassportUsageSchema>;
+
+export const ActionJournalEntrySchema = z.object({
+  entry_id: z.string(),
+  timestamp: z.number(),
+  passport_id: z.string(),
+  agent_id: z.string(),
+  provider: ProviderSchema,
+  action: z.string(),
+  resource: z.string(),
+  amount_cents: z.number().int().min(0).optional(),
+  external_id: z.string().optional(),
+  external_url: z.string().optional(),
+  mode: z.enum(["live", "mock", "dry_run", "safe_simulated"]).optional(),
+  rolled_back: z.boolean(),
+});
+export type ActionJournalEntry = z.infer<typeof ActionJournalEntrySchema>;
+
+export const RollbackResultSchema = z.object({
+  entry_id: z.string(),
+  action: z.string(),
+  ok: z.boolean(),
+  summary: z.string(),
+});
+export type RollbackResult = z.infer<typeof RollbackResultSchema>;
 
 export const ExecutionResultSchema = z.object({
   ok: z.boolean(),
@@ -186,6 +243,7 @@ export type VaultUpdateInput = z.infer<typeof VaultUpdateInputSchema>;
 
 export const RevokeInputSchema = z.object({
   reason: z.string().optional(),
+  rollback: z.boolean().optional(),
 });
 export type RevokeInput = z.infer<typeof RevokeInputSchema>;
 
