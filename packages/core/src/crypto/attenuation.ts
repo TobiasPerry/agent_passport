@@ -14,6 +14,12 @@ function clampNonNegativeInt(value: number): number {
   return Math.max(0, Math.floor(value));
 }
 
+function normalizeResources(resources: readonly string[]): string[] {
+  return unique(
+    resources.map((r) => r.trim()).filter((r) => r.length > 0)
+  );
+}
+
 /**
  * Deterministic set intersection over CapabilityScope.
  * The returned scope is mathematically guaranteed to satisfy:
@@ -25,23 +31,35 @@ export function intersectScope(
 ): CapabilityScope {
   const ceilingProviders = new Set<Provider>(ceiling.providers);
   const ceilingActions = new Set<string>(ceiling.actions);
-  const ceilingResources = new Set<string>(ceiling.allowed_resources);
+  const normalizedCeilingResources = normalizeResources(ceiling.allowed_resources);
+  const normalizedProposedResources = normalizeResources(proposed.allowed_resources);
+  const ceilingResources = new Set<string>(normalizedCeilingResources);
 
   const providers = unique(proposed.providers.filter((p) => ceilingProviders.has(p)));
-  const actions = unique(proposed.actions.filter((a) => ceilingActions.has(a)));
+  const allowedProviders = new Set<string>(providers);
+  const actions = unique(
+    proposed.actions.filter((a) => {
+      if (!ceilingActions.has(a)) return false;
+      const sepIdx = a.indexOf(":");
+      if (sepIdx > 0) {
+        return allowedProviders.has(a.slice(0, sepIdx));
+      }
+      return true;
+    })
+  );
 
   const ceilingAllowsAll = ceilingResources.has("*");
-  const proposedAllowsAll = proposed.allowed_resources.includes("*");
+  const proposedAllowsAll = normalizedProposedResources.includes("*");
 
   let allowed_resources: string[];
   if (ceilingAllowsAll) {
-    allowed_resources = unique(proposed.allowed_resources);
+    allowed_resources = normalizedProposedResources;
   } else if (proposedAllowsAll) {
     // Intersecting wildcard "*" with a concrete ceiling yields the ceiling's concrete set.
-    allowed_resources = unique(ceiling.allowed_resources);
+    allowed_resources = normalizedCeilingResources;
   } else {
-    allowed_resources = unique(
-      proposed.allowed_resources.filter((r) => ceilingResources.has(r))
+    allowed_resources = normalizedProposedResources.filter((r) =>
+      ceilingResources.has(r)
     );
   }
 
@@ -107,9 +125,9 @@ export function isStrictSubset(
     }
   }
 
-  const parentResources = new Set<string>(parent.allowed_resources);
+  const parentResources = new Set<string>(normalizeResources(parent.allowed_resources));
   if (!parentResources.has("*")) {
-    for (const r of unique(child.allowed_resources)) {
+    for (const r of normalizeResources(child.allowed_resources)) {
       if (!parentResources.has(r)) {
         reasons.push(`Resource '${r}' exceeds parent scope`);
       }

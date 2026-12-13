@@ -167,7 +167,7 @@ function hasAncestor(
 function syncEmbeddedStatuses(
   passport: AgentPassport,
   affectedIds: Set<string>,
-  targetStatus: PassportStatus
+  targetStatus: "REVOKED" | "QUARANTINED"
 ): void {
   const visited = new Set<string>();
   let current: AgentPassport | undefined = passport;
@@ -175,7 +175,9 @@ function syncEmbeddedStatuses(
   while (current && !visited.has(current.passport_id)) {
     visited.add(current.passport_id);
     if (affectedIds.has(current.passport_id)) {
-      current.status = targetStatus;
+      if (!(targetStatus === "QUARANTINED" && current.status === "REVOKED")) {
+        current.status = targetStatus;
+      }
     }
     current = current.parent_passport;
   }
@@ -187,15 +189,38 @@ function cascadeStatusChange(
   reason?: string
 ): string[] {
   const s = getStore();
-  const affectedIds: string[] = [];
+  const candidateIds: string[] = [];
 
   if (s.passports.has(passportId)) {
-    affectedIds.push(passportId);
+    candidateIds.push(passportId);
   }
 
   for (const [id, passport] of s.passports.entries()) {
     if (id !== passportId && hasAncestor(passport, passportId, s.passports)) {
-      affectedIds.push(id);
+      candidateIds.push(id);
+    }
+  }
+
+  if (candidateIds.length === 0) {
+    return [];
+  }
+
+  const affectedIds: string[] = [];
+
+  for (const id of candidateIds) {
+    const p = s.passports.get(id);
+    if (!p) continue;
+    // Quarantine must never downgrade an already-REVOKED passport.
+    if (targetStatus === "QUARANTINED" && p.status === "REVOKED") {
+      continue;
+    }
+    p.status = targetStatus;
+    affectedIds.push(id);
+    if (reason) {
+      s.statusReasons.set(
+        id,
+        id === passportId ? reason : `Cascaded from ${passportId}: ${reason}`
+      );
     }
   }
 
@@ -204,19 +229,6 @@ function cascadeStatusChange(
   }
 
   const affectedSet = new Set(affectedIds);
-
-  for (const id of affectedIds) {
-    const p = s.passports.get(id);
-    if (p) {
-      p.status = targetStatus;
-      if (reason) {
-        s.statusReasons.set(
-          id,
-          id === passportId ? reason : `Cascaded from ${passportId}: ${reason}`
-        );
-      }
-    }
-  }
 
   // Keep embedded parent_passport copies consistent across the store.
   for (const passport of s.passports.values()) {
@@ -459,7 +471,10 @@ export function popPendingApproval(
 export function updateVaultConfig(input: VaultUpdateInput): SystemStateSnapshot {
   const s = getStore();
   if (input.github_token !== undefined) {
-    s.vault.github_token = input.github_token.trim();
+    const trimmed = input.github_token.trim();
+    if (trimmed) {
+      s.vault.github_token = trimmed;
+    }
   }
   if (input.github_default_repo !== undefined) {
     const trimmed = input.github_default_repo.trim();
@@ -497,7 +512,7 @@ export function debitPagosBalance(amount_cents: number): {
   remaining_cents: number;
 } {
   const v = getStore().vault;
-  if (!Number.isFinite(amount_cents) || amount_cents < 0) {
+  if (!Number.isFinite(amount_cents) || Math.floor(amount_cents) <= 0) {
     return { ok: false, remaining_cents: v.pagos_balance_cents };
   }
   const amount = Math.floor(amount_cents);

@@ -16,6 +16,16 @@ function formatCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
+function isValidGitHubRepo(repo: string): boolean {
+  if (!GITHUB_REPO_PATTERN.test(repo)) return false;
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) return false;
+  if (owner === "." || owner === ".." || name === "." || name === "..") {
+    return false;
+  }
+  return true;
+}
+
 function resolveGitHubRepo(resource: string, defaultRepo: string): string {
   const trimmed = resource.trim();
   if (!trimmed || trimmed === "*") {
@@ -64,7 +74,7 @@ async function executeGitHubCreateIssue(
     ? params.labels.filter((l): l is string => typeof l === "string")
     : undefined;
 
-  if (!GITHUB_REPO_PATTERN.test(repo)) {
+  if (!isValidGitHubRepo(repo)) {
     return {
       ok: false,
       summary: `Invalid GitHub repository resource '${repo}' (expected 'owner/repo')`,
@@ -148,7 +158,7 @@ async function executeGitHubReadRepo(
   token: string,
   useLive: boolean
 ): Promise<ExecutionResult> {
-  if (!GITHUB_REPO_PATTERN.test(repo)) {
+  if (!isValidGitHubRepo(repo)) {
     return {
       ok: false,
       summary: `Invalid GitHub repository resource '${repo}' (expected 'owner/repo')`,
@@ -319,10 +329,10 @@ function executePagosPay(
     amountCents ??
     (typeof params.amount_cents === "number" ? params.amount_cents : 0);
 
-  if (!Number.isFinite(rawAmount) || rawAmount < 0) {
+  if (!Number.isFinite(rawAmount) || Math.floor(rawAmount) <= 0) {
     return {
       ok: false,
-      summary: `Invalid Pagos payment amount: ${rawAmount}`,
+      summary: `Invalid Pagos payment amount: ${rawAmount} (must be > 0 cents)`,
     };
   }
 
