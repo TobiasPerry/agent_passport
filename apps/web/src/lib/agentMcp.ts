@@ -29,8 +29,8 @@ import {
 
 // The simple way in: a person creates a connection in Mission Control, pastes the command into their
 // agent, and the agent talks MCP with that key. The agent starts with nothing. It asks for a passport
-// in plain words (request_passport), a person grants or denies it, and every other tool call is
-// checked against the passport it was granted.
+// in plain words (request_passport), gets it at once unless it can spend (then a person
+// grants or denies it), and every other tool call is checked against the passport it was granted.
 //
 // Connection keys are kept (hashed) in the core store, so they persist with everything else.
 // ponytail: contracts has no auth method for a connection key, so the log shows these agents with the
@@ -74,8 +74,8 @@ export function createConnection(name: string): { ok: true; agent_id: string; ke
 // Looked up by hash, so the comparison leaks nothing about the key itself.
 const agentForKey = (key: string) => agentForConnectionKey(digest(key));
 
-// A connected agent may ask for anything in the vault. Asking is not having: a person still
-// grants or denies each passport, and each agent's limits can be narrowed later on its page.
+// A connected agent may ask for anything in the vault. A passport that can spend still waits for a
+// person, and each agent's limits can be narrowed later on its page.
 function letAgentAskFor(agentId: string, systemIds: string[]) {
   const scope = getAgentEffectivePermissions(agentId)?.ceiling_scope;
   if (!scope || !systemIds.length) return;
@@ -217,7 +217,7 @@ async function passportStatus(agentId: string): Promise<ToolResult> {
 async function useTool(agentId: string, toolName: string, args: Record<string, unknown>): Promise<ToolResult> {
   const passport = activePassport(agentId);
   if (!passport) {
-    const reason = "No valid passport. Call request_passport first and wait for a person to grant it.";
+    const reason = "No valid passport. Call request_passport first.";
     const trace: TraceEvent = {
       trace_id: `tr_${randomUUID()}`,
       timestamp: Date.now(),
@@ -256,7 +256,7 @@ async function useTool(agentId: string, toolName: string, args: Record<string, u
 const INSTRUCTIONS = [
   "Agent Passport holds the user's real keys (GitHub, payments, Slack, Linear, Vercel, and any other API or MCP server they added) so you never see them.",
   "You start with no access. Before using any other tool, call request_passport with one sentence describing the task:",
-  "what you will do, where, and a spending limit if money is involved. A person then grants or denies it; the call waits for them.",
+  "what you will do, where, and a spending limit if money is involved. If it involves spending, a person grants or denies it and the call waits for them; otherwise you get it at once.",
   "The passport you get covers only that task. Calls outside it are blocked, and some need a person's approval.",
   "If something is blocked, do not work around it: tell the user what was blocked and why.",
 ].join(" ");
@@ -265,7 +265,7 @@ const OWN_TOOLS = [
   {
     name: "request_passport",
     description:
-      "Ask the person who owns the vault for a passport: temporary, minimal access for one task. Call this first. Waits until they grant or deny it.",
+      "Ask the person who owns the vault for a passport: temporary, minimal access for one task. Call this first. Granted at once unless it involves spending; then it waits until they grant or deny it.",
     inputSchema: {
       type: "object",
       properties: {

@@ -304,7 +304,7 @@ export function SimpleConnect({
               <GuideStep
                 n={2}
                 title="What can it use from your vault?"
-                hint={`${shownName} can only ask for passports that draw on what is switched on here. You still grant or deny each one.`}
+                hint={`${shownName} can only ask for passports that draw on what is switched on here. Anything that spends money still waits for you.`}
               >
                 {agent ? (
                   <VaultAccessPicker
@@ -369,8 +369,8 @@ export function SimpleConnect({
               {shownName} is connected.
             </h1>
             <p className="mt-[18px] text-[17px] leading-[26px] text-muted">
-              It holds no passport yet, so it can&apos;t touch anything. Give it a task: it asks you for a passport, and
-              you grant or deny it at the Checkpoint.
+              It holds no passport yet, so it can&apos;t touch anything. Give it a task: it asks for a passport that
+              covers only that task. If the task spends money, you grant or deny it at the Checkpoint.
             </p>
 
 

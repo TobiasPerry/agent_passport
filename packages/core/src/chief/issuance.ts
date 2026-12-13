@@ -396,9 +396,9 @@ export async function requestAgentPassport(input: PassportRequestInput, person?:
 }
 
 /**
- * An agent that is already connected (MCP) asks for a passport in plain words. Unlike
- * requestAgentPassport, nothing is issued here, even with no spending: a person grants or denies
- * every request, and decidePassport signs it when they grant.
+ * An agent that is already connected (MCP) asks for a passport in plain words. Same rule as
+ * requestAgentPassport: a passport that cannot spend is issued at once, inside the agent's ceiling;
+ * one that can spend waits for a person, and decidePassport signs it when they grant.
  */
 export async function askForPassport(agentId: string, task: string, ttlSeconds = 3600): Promise<Result> {
   const t0 = performance.now();
@@ -418,7 +418,12 @@ export async function askForPassport(agentId: string, task: string, ttlSeconds =
     return deny([`No passport to offer: nothing in this task can be granted to this agent. ${proposal.reasoning}`], llmMs);
   }
 
-  const why = `${agent.display_name} asks for a passport. Task: "${task}"`;
+  const draft = { agent_id: agent.agent_id, task, scope, ttl_seconds: ttlSeconds, reasoning: proposal.reasoning };
+  if (scope.max_spend_cents === 0) {
+    return approved("MINT", signRoot(draft), proposal.reasoning, from, took(t0, llmMs));
+  }
+
+  const why = `${agent.display_name} asks for a passport that can spend up to ${dollars(scope.max_spend_cents)}. Task: "${task}"`;
   const trace = logEvent(
     {
       event_type: "MINT",
@@ -432,7 +437,7 @@ export async function askForPassport(agentId: string, task: string, ttlSeconds =
     },
     from
   );
-  savePendingPassport(trace.trace_id, { agent_id: agent.agent_id, task, scope, ttl_seconds: ttlSeconds, reasoning: proposal.reasoning });
+  savePendingPassport(trace.trace_id, draft);
   return { ok: false, pending: true, error: why, trace };
 }
 
