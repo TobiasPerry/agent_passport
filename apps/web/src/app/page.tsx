@@ -716,6 +716,8 @@ export default function MissionControlPage() {
               agents={state.agents}
               roles={state.roles ?? []}
               connectedClients={state.connected_cimd_clients ?? []}
+              vault={state.vault}
+              upstreams={state.upstream_mcp_servers ?? []}
               passports={state.passports}
               developerMode={developerMode}
               onSaveCeiling={handleSaveCeiling}

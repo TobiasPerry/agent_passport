@@ -8,9 +8,12 @@ import type {
   AgentRole,
   CapabilityScope,
   ConnectedCimdClient,
+  UpstreamMcpServerSummary,
+  VaultSummary,
 } from "@agent-passport/contracts";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { ChromePassportCard, passportNumberFor } from "@/components/ChromePassportCard";
+import { VaultAccessPicker } from "@/components/connect/VaultAccessPicker";
 import { HouseRulesEditor } from "@/components/rules/HouseRulesEditor";
 import {
   CONNECTABLE_AGENT_IDS,
@@ -36,6 +39,9 @@ interface ConnectFlowProps {
   passports: AgentPassport[];
   /** MCP clients that finished the OAuth consent screen (from /api/state). */
   connectedClients: ConnectedCimdClient[];
+  /** Vault keys and connected systems, to choose which of them the agent may use. */
+  vault: VaultSummary;
+  upstreams: UpstreamMcpServerSummary[];
   developerMode: boolean;
   onSaveCeiling: (agentId: string, scope: CapabilityScope) => Promise<void>;
   onSaveHouseRules: (agentId: string, rules: string[]) => Promise<void>;
@@ -265,6 +271,8 @@ export function ConnectFlow({
   roles,
   passports,
   connectedClients,
+  vault,
+  upstreams,
   developerMode,
   onSaveCeiling,
   onSaveHouseRules,
@@ -343,6 +351,10 @@ export function ConnectFlow({
     return known ?? fresh[0] ?? null;
     // startedAt is a ref reset when the guide opens; step re-runs this memo.
   }, [mcpGuide, connectedClients, step]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const connectedAgent = mcpConnected
+    ? agents.find((a) => a.agent_id === mcpConnected.agent_id) ?? null
+    : null;
 
   useEffect(() => {
     if (step === "guide" && (mcpGuide ? mcpConnected : checkedIn)) setStep("done");
@@ -672,6 +684,27 @@ export function ConnectFlow({
 
               <GuideStep
                 n={2}
+                title="What can it use from your vault?"
+                hint={`${agent ? meta.name : "The agent"} only gets passports for what is switched on here. It never sees the keys.`}
+              >
+                {agent ? (
+                  <VaultAccessPicker
+                    agent={agent}
+                    agentName={meta.name}
+                    roles={roles}
+                    vault={vault}
+                    upstreams={upstreams}
+                    onSaveCeiling={onSaveCeiling}
+                  />
+                ) : (
+                  <p className="rounded-[10px] bg-surface px-4 py-3.5 text-[14px] text-muted">
+                    Register the agent above first.
+                  </p>
+                )}
+              </GuideStep>
+
+              <GuideStep
+                n={3}
                 title="How much spending freedom should it get?"
                 hint="You can fine-tune every action, guardrail, and spend cap later in Agents."
               >
@@ -699,7 +732,7 @@ export function ConnectFlow({
               </GuideStep>
 
               <GuideStep
-                n={3}
+                n={4}
                 title={
                   <>
                     Add endorsements <span className="font-normal text-muted">· checked by border control</span>
@@ -717,7 +750,7 @@ export function ConnectFlow({
               </GuideStep>
 
               <GuideStep
-                n={4}
+                n={5}
                 last
                 pending
                 title={`Say hello from ${choice === "other" && !agent ? "your agent" : meta.name}`}
@@ -791,8 +824,8 @@ export function ConnectFlow({
             {agent && <CeilingSummary agentName={meta.name} ceiling={agent.ceiling_scope} />}
             {mcpGuide && (
               <p className="mt-2.5 text-[13px] leading-[20px] text-muted">
-                You pick what {meta.name} may do on the consent screen. Its passport then lists the built-in
-                services and the tools of your connected systems that it can reach.
+                You pick what {meta.name} may do on the consent screen. Once it connects, you choose which
+                vault keys and connected systems it can use.
               </p>
             )}
           </aside>
@@ -814,6 +847,21 @@ export function ConnectFlow({
               <span className="font-mono text-[15px] text-ink">{mcpConnected.domain}</span>. Every tool call goes
               through its passport, and anything outside its limits comes to you first.
             </p>
+            {connectedAgent && (
+              <div className="mt-8 flex w-full flex-col gap-3">
+                <span className="text-[15px] font-semibold tracking-[-0.01em]">
+                  What {meta.name} can use from your vault
+                </span>
+                <VaultAccessPicker
+                  agent={connectedAgent}
+                  agentName={meta.name}
+                  roles={roles}
+                  vault={vault}
+                  upstreams={upstreams}
+                  onSaveCeiling={onSaveCeiling}
+                />
+              </div>
+            )}
             <div className="mt-9 flex flex-wrap items-center gap-3">
               <button
                 type="button"
