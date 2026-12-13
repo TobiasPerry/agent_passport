@@ -23,6 +23,7 @@ import type {
   VaultUpdateInput,
 } from "@agent-passport/contracts";
 import { generateAgentKeypair } from "./crypto/passport";
+import { CATALOG } from "./catalog";
 import {
   composeRolePermissions,
   EMPTY_CAPABILITY_SCOPE,
@@ -218,7 +219,7 @@ function createDefaultRoles(defaultRepo: string): Map<string, AgentRole> {
         ],
         ceiling_scope: {
           providers: ["github"],
-          actions: ["github:read_repo", "github:list_repos"],
+          actions: ["github:read_repo", "github:list_repos", "github:list_files", "github:read_file"],
           allowed_resources: [defaultRepo],
           max_spend_cents: 0,
           max_delegation_depth: 0,
@@ -255,6 +256,9 @@ function createDefaultRoles(defaultRepo: string): Map<string, AgentRole> {
           actions: [
             "github:read_repo",
             "github:list_repos",
+            "github:list_files",
+            "github:read_file",
+            "github:list_issues",
             "github:create_issue",
           ],
           allowed_resources: [defaultRepo],
@@ -350,7 +354,7 @@ function createDefaultRoles(defaultRepo: string): Map<string, AgentRole> {
         ],
         ceiling_scope: {
           providers: ["github", "pagos"],
-          actions: ["github:read_repo", "github:list_repos", "pagos:pay"],
+          actions: ["github:read_repo", "github:list_repos", "github:list_files", "github:read_file", "pagos:pay"],
           allowed_resources: [defaultRepo, "delta.com", "openai.com", "vercel.com"],
           max_spend_cents: 30000,
           human_approval_above_cents: 15000,
@@ -377,13 +381,9 @@ function createDefaultRoles(defaultRepo: string): Map<string, AgentRole> {
         principal_types: ["sub_agent"],
         capabilities: ["passport:execute", "passport:revoke:self"],
         ceiling_scope: {
-          providers: ["github", "pagos"],
-          actions: [
-            "github:read_repo",
-            "github:list_repos",
-            "github:create_issue",
-            "pagos:pay",
-          ],
+          // Anything in the catalog: what a helper may really do is set by its parent's passport.
+          providers: [...new Set(Object.keys(CATALOG).map((action) => action.split(":")[0]))],
+          actions: Object.keys(CATALOG),
           allowed_resources: ["*"],
           max_spend_cents: 50000,
           max_delegation_depth: 0,
@@ -599,24 +599,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
         status: "ACTIVE",
         policy_version: 1,
         auth_method: "ed25519",
-        ceiling_scope: {
-          providers: ["github", "pagos"],
-          actions: [
-            "github:read_repo",
-            "github:list_repos",
-            "github:create_issue",
-            "pagos:pay",
-          ],
-          allowed_resources: [
-            defaultRepo,
-            "vercel.com",
-            "github.com",
-            "attacker-vendor.xyz",
-          ],
-          max_spend_cents: 50000,
-          human_approval_above_cents: 25000,
-          max_delegation_depth: 2,
-        },
+        ceiling_scope: { ...roles.get("devops_ops")!.ceiling_scope },
       },
     ],
     [
@@ -631,20 +614,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
         status: "ACTIVE",
         policy_version: 1,
         auth_method: "ed25519",
-        ceiling_scope: {
-          providers: ["github", "pagos"],
-          actions: [
-            "github:read_repo",
-            "github:list_repos",
-            "github:list_files",
-            "github:read_file",
-            "pagos:pay",
-          ],
-          allowed_resources: [defaultRepo, "delta.com", "openai.com", "vercel.com"],
-          max_spend_cents: 30000,
-          human_approval_above_cents: 15000,
-          max_delegation_depth: 1,
-        },
+        ceiling_scope: { ...roles.get("procurement_buyer")!.ceiling_scope },
       },
     ],
     [
@@ -659,13 +629,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
         status: "ACTIVE",
         policy_version: 1,
         auth_method: "ed25519",
-        ceiling_scope: {
-          providers: ["github"],
-          actions: ["github:read_repo", "github:list_repos", "github:list_files", "github:read_file"],
-          allowed_resources: [defaultRepo],
-          max_spend_cents: 0,
-          max_delegation_depth: 0,
-        },
+        ceiling_scope: { ...roles.get("observer")!.ceiling_scope },
       },
     ],
   ]);
