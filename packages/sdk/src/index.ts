@@ -1,9 +1,11 @@
 import type {
   AgentPassport,
+  CapabilityScope,
   ExecutionResult,
   Provider,
   TraceEvent,
 } from "@agent-passport/contracts";
+import { signExecutionRequest } from "@agent-passport/core/crypto/passport";
 
 // ============================================================================
 // OWNED BY: DEV 2 (see DEV2_CHIEF_AGENTS.md)
@@ -37,6 +39,7 @@ export interface PassportAuthorityClient {
       subAgentId: string;
       subAgentName?: string;
       task: string;
+      requestedScope?: Partial<CapabilityScope>;
       ttlSeconds?: number;
     }
   ): Promise<{
@@ -94,6 +97,7 @@ export function createPassportAuthority(
           sub_agent_id: input.subAgentId,
           sub_agent_name: input.subAgentName,
           task: input.task,
+          requested_scope: input.requestedScope,
           ttl_seconds: input.ttlSeconds,
         }),
       });
@@ -105,13 +109,8 @@ export function createPassportAuthority(
     },
 
     async execute(passport, input) {
-      // TODO(dev2): If config.privkey is provided, sign request payload client-side using Ed25519!
-      const request_signature = input.request_signature ?? "unsigned_client_stub";
-
-      const res = await fetch(`${baseUrl}/api/execute`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const payload = JSON.parse(
+        JSON.stringify({
           passport,
           provider: input.provider,
           action: input.action,
@@ -119,10 +118,30 @@ export function createPassportAuthority(
           amount_cents: input.amount_cents,
           params: input.params ?? {},
           untrusted_context: input.untrusted_context,
-          request_signature,
-        }),
+        })
+      );
+      const request_signature =
+        input.request_signature ??
+        (config.privkey
+          ? signExecutionRequest(payload, config.privkey)
+          : undefined);
+      if (!request_signature) {
+        throw new Error(
+          "execute() needs config.privkey or input.request_signature to sign the request"
+        );
+      }
+
+      const res = await fetch(`${baseUrl}/api/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, request_signature }),
       });
-      return res.json();
+      const data = await res.json();
+      // A 403 with a trace is a normal "blocked" result
+      if (!data?.trace) {
+        throw new Error(data?.error || `Execute failed (${res.status})`);
+      }
+      return data;
     },
   };
 }
