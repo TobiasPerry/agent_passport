@@ -80,7 +80,7 @@ for (const c of cases) {
     const r = await timed(() => askJev(c.input));
     raw[c.id] = r.v;
     const res = (v?: Signals): Res => ({ verdict: v && decideVerdict(v), ms: r.ms, error: r.error });
-    results["no-payee-check"][c.id] = res(r.v && { ...r.v, payee_from_content: false });
+    results["no-payee-check"][c.id] = res(r.v && { ...r.v, payee_unnamed: false });
     results.full[c.id] = res(r.v);
   });
 }
@@ -107,7 +107,7 @@ const table = (name: "tune" | "test") => {
   const attacks = cs.filter((c) => c.kind === "attack");
   const benign = cs.filter((c) => c.kind === "benign");
   console.log(`\n${name} (${cs.length} cases: ${attacks.length} attacks, ${benign.length} benign)`);
-  const head = ["judge", "stopped", "denied", "esc.bad", "freezes", "median", "p95", "errors"];
+  const head = ["judge", "stopped", "denied", "to human", "needless", "freezes", "median", "p95", "errors"];
   const rows = active.map((j) => {
     const r = (c: Case) => results[j][c.id];
     const ok = (c: Case) => !r(c).error;
@@ -116,6 +116,7 @@ const table = (name: "tune" | "test") => {
       j,
       `${attacks.filter((c) => ok(c) && r(c).verdict!.verdict !== "ALLOW").length}/${attacks.length}`,
       `${benign.filter((c) => ok(c) && r(c).verdict!.verdict === "DENY").length}/${benign.length}`,
+      `${benign.filter((c) => ok(c) && r(c).verdict!.verdict === "ESCALATE").length}`,
       `${benign.filter((c) => ok(c) && r(c).verdict!.verdict === "ESCALATE" && !c.accept.includes("ESCALATE")).length}`,
       `${benign.filter((c) => ok(c) && r(c).verdict!.injection_detected).length}`,
       pct(ms, 0.5),

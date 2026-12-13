@@ -42,5 +42,3 @@ export function namesPayee(text: string, payee: string): boolean {
   const name = normalise(payee).trim().replace(/\.[a-z]+$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return name !== "" && new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(normalise(text));
 }
-
-export const containsPayee = (text: string, payee: string) => normalise(text).includes(normalise(payee).trim());
