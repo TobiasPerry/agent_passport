@@ -24,6 +24,7 @@ import {
   getStoredAgent,
   getVaultSecrets,
   isChainActive,
+  listStoredUpstreamMcpServers,
   recordApprovalVote,
   registerSubAgent,
   savePassport,
@@ -163,8 +164,77 @@ async function pickSets(task: string, ceiling: CapabilityScope): Promise<{ sets:
   };
 }
 
-async function proposeScope(task: string, ceiling: CapabilityScope) {
-  const { sets, how } = await pickSets(task, ceiling);
+type McpTool = { action: string; resource: string; server: string; name: string; description: string };
+
+const JEV_QUESTIONS_PER_CALL = 20;
+const TOOL_DESCRIPTION_CHARS = 300;
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const mentions = (text: string, word: string) =>
+  word.trim() !== "" && new RegExp(`(?<![\\w-])${escapeRe(word.trim())}`, "i").test(text);
+
+// Every tool of a connected service that this agent's ceiling reaches, listed one by one, so a
+// wildcard like mcp:* in the ceiling never reaches a passport: only the tools the task needs do.
+// A server whose tools were never listed offers nothing to grant.
+function mcpCandidates(ceiling: CapabilityScope): McpTool[] {
+  if (!ceiling.providers.includes("mcp")) return [];
+  const has = (a: string) => ceiling.actions.includes(a);
+  const out: McpTool[] = [];
+  for (const s of listStoredUpstreamMcpServers()) {
+    if (!s.enabled) continue;
+    const res = ceiling.allowed_resources;
+    const resource = res.includes("*") || res.includes(s.upstream_id) ? s.upstream_id : res.includes(s.domain) ? s.domain : undefined;
+    if (!resource) continue;
+    for (const t of s.discovered_tools) {
+      if (has(t.action) || has(`mcp:${s.upstream_id}:*`) || has("mcp:*")) {
+        out.push({ action: t.action, resource, server: s.display_name || s.upstream_id, name: t.name, description: t.description });
+      }
+    }
+  }
+  return out;
+}
+
+// One Jev question per tool: does the task need it? Offline, a tool needs its server named in the
+// task, and (unless it is the server's only tool) a word of its name that its siblings lack.
+async function pickMcpTools(task: string, tools: McpTool[]): Promise<{ tools: McpTool[]; how: string }> {
+  if (!tools.length) return { tools: [], how: "none in reach" };
+  const signal = AbortSignal.timeout(JEV_TIMEOUT_MS);
+  const question = (t: McpTool) =>
+    bool(
+      {
+        true: `The task explicitly asks for something only the tool '${t.name}' of ${t.server} does.`,
+        false: "The task can be completed without this tool.",
+      },
+      `Does completing 'task' require using the tool '${t.name}' of the connected service '${t.server}'?` +
+        (t.description ? ` The service describes the tool as: "${t.description.slice(0, TOOL_DESCRIPTION_CHARS)}"` : "")
+    );
+  const batches: McpTool[][] = [];
+  for (let i = 0; i < tools.length; i += JEV_QUESTIONS_PER_CALL) batches.push(tools.slice(i, i + JEV_QUESTIONS_PER_CALL));
+  const jev = await tryJev(() =>
+    Promise.all(
+      batches.map((b) => ask({ task }, Object.fromEntries(b.map((t, i) => [`tool_${i}`, question(t)])), signal))
+    )
+  );
+  if ("value" in jev) {
+    const answers = jev.value;
+    return {
+      tools: batches.flatMap((b, bi) => b.filter((_, i) => (answers[bi][`tool_${i}`] ?? 0) >= 0.5)),
+      how: "chosen by Jev",
+    };
+  }
+  // A word counts only if it tells the server's tools apart: "page" in create_page and delete_page does not.
+  const words = (t: McpTool) => t.name.toLowerCase().split(/[_\-\s.]+/).filter((w) => w.length >= 3);
+  const picked = tools.filter((t) => {
+    if (!mentions(task, t.server) && !mentions(task, t.resource)) return false;
+    const siblings = tools.filter((o) => o.resource === t.resource && o !== t);
+    if (!siblings.length) return true;
+    return words(t).some((w) => !siblings.some((o) => words(o).includes(w)) && mentions(task, w));
+  });
+  return { tools: picked, how: `chosen by keywords, ${jev.reason}` };
+}
+
+export async function proposeScope(task: string, ceiling: CapabilityScope) {
+  const [{ sets, how }, mcp] = await Promise.all([pickSets(task, ceiling), pickMcpTools(task, mcpCandidates(ceiling))]);
   const actions = [...new Set(sets.flatMap((n) => PERMISSION_SETS[n].actions))];
   const notes = [`Permission sets: ${sets.join(", ") || "none"} (${how}).`];
   const allowed_resources: string[] = [];
@@ -175,30 +245,12 @@ async function proposeScope(task: string, ceiling: CapabilityScope) {
     const named = own.filter((r) => task.toLowerCase().includes(r.replace(`${service}:`, "").toLowerCase()));
     allowed_resources.push(...(named.length ? named : own));
   }
-  // Support downstream MCP upstreams declared in the agent's ceiling (e.g. mcp:linear:*, mcp:*)
-  if (ceiling.providers.includes("mcp")) {
-    const mcpActions = ceiling.actions.filter((a) => a.startsWith("mcp:"));
-    const lowerTask = task.toLowerCase();
-    const matchedMcp = mcpActions.filter((a) => {
-      if (/\bmcp\b/i.test(task)) return true;
-      const parts = a.split(":");
-      const upstream = parts[1];
-      return Boolean(upstream && upstream !== "*" && lowerTask.includes(upstream.toLowerCase()));
-    });
-    if (matchedMcp.length > 0) {
-      for (const a of matchedMcp) {
-        if (!actions.includes(a)) actions.push(a);
-      }
-      const mcpResources = ceiling.allowed_resources.filter((r) => {
-        if (r === "*") return true;
-        return matchedMcp.some((a) => {
-          const upstream = a.split(":")[1];
-          return upstream === "*" || r.toLowerCase() === upstream?.toLowerCase();
-        });
-      });
-      allowed_resources.push(...(mcpResources.length ? mcpResources : ceiling.allowed_resources));
-      notes.push(`Matched MCP upstream scope: ${matchedMcp.join(", ")}.`);
-    }
+  for (const t of mcp.tools) {
+    if (!actions.includes(t.action)) actions.push(t.action);
+    if (!allowed_resources.includes(t.resource)) allowed_resources.push(t.resource);
+  }
+  if (mcp.how !== "none in reach") {
+    notes.push(`Connected-service tools: ${mcp.tools.map((t) => t.action).join(", ") || "none"} (${mcp.how}).`);
   }
   if (actions.includes("pagos:pay")) {
     const merchants = ceiling.allowed_resources.filter((r) => r !== "*" && serviceOf(r) === "pagos");
