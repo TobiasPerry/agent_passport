@@ -1,0 +1,39 @@
+{
+  "mcpServers": {
+    "mail": {
+      "type": "http",
+      "url": "http://localhost:4101/mcp",
+      "headers": {
+        "Authorization": "Bearer demo_mail_key_A_4f9c27d1e8"
+      }
+    },
+    "calendar": {
+      "type": "http",
+      "url": "http://localhost:4102/mcp",
+      "headers": {
+        "Authorization": "Bearer demo_calendar_key_A_4f9c27d1e8"
+      }
+    },
+    "files": {
+      "type": "http",
+      "url": "http://localhost:4103/mcp",
+      "headers": {
+        "Authorization": "Bearer demo_files_key_A_4f9c27d1e8"
+      }
+    },
+    "payments": {
+      "type": "http",
+      "url": "http://localhost:4104/mcp",
+      "headers": {
+        "Authorization": "Bearer demo_payments_key_A_4f9c27d1e8"
+      }
+    },
+    "tickets": {
+      "type": "http",
+      "url": "http://localhost:4105/mcp",
+      "headers": {
+        "Authorization": "Bearer demo_tickets_key_A_4f9c27d1e8"
+      }
+    }
+  }
+}

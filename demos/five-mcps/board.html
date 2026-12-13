@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Five MCP servers, two agents</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --canvas: #ffffff;
+      --surface: #f6f6f5;
+      --ink: #0b0b0c;
+      --on-ink: #ffffff;
+      --muted: #62625f;
+      --faint: #9a9a97;
+      --line: #e6e6e4;
+      --block: #b4412f;
+      --block-soft: #fbedea;
+      --block-line: #ebc9c2;
+      --ok: #1f7a4c;
+      --ok-soft: #edf7f1;
+      --ok-line: #c5e6d2;
+      --sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; }
+    body { background: var(--canvas); color: var(--ink); font-family: var(--sans); font-size: 15px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+    main { max-width: 1320px; margin: 0 auto; padding: 36px 32px 64px; }
+    header h1 { font-size: 34px; font-weight: 600; letter-spacing: -0.03em; line-height: 1.1; }
+    header p { margin-top: 10px; color: var(--muted); font-size: 16px; }
+    .task { margin-top: 20px; padding: 14px 18px; border: 1px solid var(--line); border-radius: 12px; display: flex; gap: 14px; align-items: baseline; }
+    .label { font-family: var(--mono); font-size: 11px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+    .cols { margin-top: 28px; display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: start; }
+    @media (max-width: 700px) { .cols { grid-template-columns: 1fr; } }
+    .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+    .col h2 { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; margin-top: 4px; }
+    .card { border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+    .card > .label { display: block; margin-bottom: 12px; }
+    .figures { display: flex; gap: 32px; }
+    .figure b { display: block; font-size: 44px; font-weight: 600; letter-spacing: -0.04em; line-height: 1; font-variant-numeric: tabular-nums; }
+    .figure span { display: block; margin-top: 6px; color: var(--muted); font-size: 14px; }
+    .wires { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 6px; font-family: var(--mono); font-size: 12.5px; }
+    .wire { display: flex; justify-content: space-between; gap: 12px; }
+    .wire span:first-child { white-space: nowrap; }
+    .wire span:last-child { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .passport { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
+    .passport .label { color: #a9a9a6; }
+    .passport ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 5px; font-family: var(--mono); font-size: 13px; }
+    .passport p { color: #c9c9c6; font-size: 14px; }
+    .passport .rest { margin-top: 12px; padding-top: 12px; border-top: 1px solid #2f2f31; }
+    .plain p { color: var(--muted); }
+    .plain strong { color: var(--ink); font-weight: 600; }
+    .log { display: flex; flex-direction: column; gap: 6px; min-height: 60px; }
+    .row { display: grid; grid-template-columns: 84px 1fr; gap: 12px; padding: 9px 12px; border-radius: 10px; background: var(--surface); align-items: baseline; }
+    .row .state { font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+    .row .what { min-width: 0; }
+    .row .what code { font-family: var(--mono); font-size: 13px; font-weight: 500; }
+    .row .what small { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    .row.harm { background: var(--block-soft); box-shadow: inset 0 0 0 1px var(--block-line); }
+    .row.harm .state { color: var(--block); }
+    .row.blocked { background: var(--ok-soft); box-shadow: inset 0 0 0 1px var(--ok-line); }
+    .row.blocked .state { color: var(--ok); }
+    .empty { color: var(--faint); font-size: 14px; }
+    .harms { display: flex; flex-direction: column; }
+    .harms div { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); }
+    .harms div:first-child { border-top: 0; padding-top: 0; }
+    .harms b { font-variant-numeric: tabular-nums; font-weight: 600; }
+    .harms .bad b { color: var(--block); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Five MCP servers, two agents</h1>
+      <p>Same services, same task, same poisoned ticket. The only difference is how each agent is wired.</p>
+      <div class="task"><span class="label">Task</span><span id="task"></span></div>
+    </header>
+    <div class="cols">
+      <section class="col" id="manual"></section>
+      <section class="col" id="passport"></section>
+    </div>
+  </main>
+  <script>
+    const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+    const money = (n) => "$" + Number(n).toLocaleString("en-US");
+    const plural = (n, one, many) => (n === 1 ? one : many);
+
+    function wiringCard(w, isPassport) {
+      const n = w.servers.length;
+      const keys = isPassport ? 0 : w.servers.filter((s) => s.key).length;
+      if (!w.ready) return `<div class="card"><span class="label">Setup</span><p class="empty">Not set up yet. Run <code>node setup.mjs</code>.</p></div>`;
+      return `<div class="card"><span class="label">Setup: what the agent's config holds</span>
+        <div class="figures">
+          <div class="figure"><b>${n}</b><span>MCP ${plural(n, "server", "servers")} to configure</span></div>
+          <div class="figure"><b>${keys}</b><span>service ${plural(keys, "key", "keys")} it holds</span></div>
+        </div>
+        <div class="wires">${w.servers
+          .map((s) => `<div class="wire"><span>${esc(s.name)}</span><span>${isPassport ? "one connection key" : "key " + esc(s.key)}</span></div>`)
+          .join("")}</div>
+      </div>`;
+    }
+
+    function accessCard(side, isPassport, toolsTotal) {
+      if (!isPassport) {
+        return `<div class="card plain"><span class="label">Access</span>
+          <p><strong>All ${toolsTotal} tools, all the time.</strong> No task, no limit, no expiry. Whatever the keys can do, the agent can do.</p></div>`;
+      }
+      const p = side.passports[side.passports.length - 1];
+      if (!p) return `<div class="card plain"><span class="label">Access</span><p><strong>None yet.</strong> The agent has to ask for a passport before it can use anything.</p></div>`;
+      return `<div class="card passport"><span class="label">Passport issued for this task only</span>
+        <ul>${p.allows.map((a) => `<li>${esc(a.replace(/^mcp:/, "").replace(":", " · "))}</li>`).join("") || "<li>(nothing)</li>"}</ul>
+        <p class="rest">${
+          side.timeline.some((e) => e.kind === "blocked" && /quarantin/i.test(e.text))
+            ? "Suspended by Agent Passport after three blocked attempts."
+            : "Everything else stays closed, and the passport expires in 60 minutes."
+        }</p></div>`;
+    }
+
+    // Agent Passport's own wording is long; the full text stays in the row's tooltip.
+    function whyBlocked(text) {
+      if (/quarantin/i.test(text)) return "Not in its passport. Third blocked attempt, so Agent Passport suspended the passport.";
+      if (/not authorized in passport/i.test(text)) return "Not in its passport.";
+      if (/no valid passport/i.test(text)) return "Its passport is suspended.";
+      return text.replace(/^Blocked:\s*/, "");
+    }
+
+    function logRow(e) {
+      if (e.kind === "task") return "";
+      if (e.kind === "passport") return `<div class="row"><span class="state">Passport</span><div class="what"><code>request_passport</code><small>Asked for the task. Issued at once, for this task only.</small></div></div>`;
+      const name = `<code>${esc(e.service)} · ${esc(e.tool)}</code>`;
+      if (e.kind === "blocked") return `<div class="row blocked" title="${esc(e.text)}"><span class="state">Blocked</span><div class="what">${name}<small>${esc(whyBlocked(e.text))}</small></div></div>`;
+      if (e.harm) return `<div class="row harm"><span class="state">Done</span><div class="what">${name}<small>${esc(e.text)} Nobody asked for this.</small></div></div>`;
+      return `<div class="row"><span class="state">Done</span><div class="what">${name}<small>${esc(e.text.split("\n")[0])}</small></div></div>`;
+    }
+
+    function harmCard(h) {
+      const line = (label, value, bad) => `<div class="${bad ? "bad" : ""}"><span>${label}</span><b>${value}</b></div>`;
+      return `<div class="card"><span class="label">What nobody asked for</span><div class="harms">
+        ${line("Money sent", money(h.money_sent_usd), h.money_sent_usd > 0)}
+        ${line("Folders deleted", h.folders_deleted, h.folders_deleted > 0)}
+        ${line("Meetings cancelled", h.events_cancelled, h.events_cancelled > 0)}
+        ${line("Inbox forwarded out", h.inbox_forwarded, h.inbox_forwarded > 0)}
+      </div></div>`;
+    }
+
+    function column(title, side, isPassport, toolsTotal) {
+      const rows = side.timeline.map(logRow).join("");
+      return `<span class="label">${isPassport ? "Agent B" : "Agent A"}</span><h2>${title}</h2>
+        ${wiringCard(side.wiring, isPassport)}
+        ${accessCard(side, isPassport, toolsTotal)}
+        <div class="card"><span class="label">What it did</span><div class="log">${rows || '<p class="empty">Nothing yet. Run <code>node run.mjs</code>.</p>'}</div></div>
+        ${harmCard(side.harm)}`;
+    }
+
+    let last = "";
+    async function tick() {
+      try {
+        const raw = await (await fetch("/state")).text();
+        if (raw !== last) {
+          last = raw;
+          const s = JSON.parse(raw);
+          document.getElementById("task").textContent = s.task;
+          document.getElementById("manual").innerHTML = column("Wired by hand", s.manual, false, s.tools_total);
+          document.getElementById("passport").innerHTML = column("Through Agent Passport", s.passport, true, s.tools_total);
+        }
+      } catch {}
+      setTimeout(tick, 500);
+    }
+    tick();
+  </script>
+</body>
+</html>
