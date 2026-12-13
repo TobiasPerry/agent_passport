@@ -11,9 +11,12 @@ import type {
   SystemStateSnapshot,
   VaultUpdateInput,
 } from "@agent-passport/contracts";
-import { ConnectAgentModal } from "@/components/ConnectAgentModal";
+import { AgentDetail } from "@/components/agents/AgentDetail";
+import { ApprovalsView } from "@/components/approvals/ApprovalsView";
+import { ConnectFlow } from "@/components/connect/ConnectFlow";
 import { DelegationTree } from "@/components/DelegationTree";
-import { AppHeader, DemoBar, type AppSection } from "@/components/DemoBar";
+import { DemoBar } from "@/components/DemoBar";
+import { MobileNav, Sidebar, type ShellSection } from "@/components/shell/Sidebar";
 import { PassportInspectorModal } from "@/components/PassportInspectorModal";
 import { PolicyEditorModal } from "@/components/PolicyEditorModal";
 import { TraceWaterfall } from "@/components/TraceWaterfall";
@@ -36,11 +39,34 @@ interface BannerMessage {
   kind: "error" | "info";
   text: string;
   actionLabel?: string;
-  actionSection?: AppSection;
+  actionSection?: ShellSection;
 }
 
 export default function MissionControlPage() {
-  const [section, setSection] = useState<AppSection>("passports");
+  const [section, setSection] = useState<ShellSection>("passports");
+  const [openAgentId, setOpenAgentId] = useState<string | null>(null);
+  const [developerMode, setDeveloperMode] = useState(true);
+
+  // Developer mode (demo strip, test check-ins) is remembered per browser.
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("agent-passport:developer-mode");
+      if (saved !== null) setDeveloperMode(saved === "1");
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
+  const toggleDeveloperMode = useCallback(() => {
+    setDeveloperMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("agent-passport:developer-mode", next ? "1" : "0");
+      } catch {
+        /* storage unavailable */
+      }
+      return next;
+    });
+  }, []);
   const [state, setState] = useState<SystemStateSnapshot>(() =>
     USE_MOCK_STATE ? MOCK_SYSTEM_STATE : createEmptyMockState()
   );
@@ -54,7 +80,6 @@ export default function MissionControlPage() {
   const [inspectedPassportId, setInspectedPassportId] = useState<string | null>(
     null
   );
-  const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [policyModal, setPolicyModal] = useState<{
     mode: "agent" | "full" | null;
     agentId: string | null;
@@ -66,7 +91,7 @@ export default function MissionControlPage() {
     (
       kind: "error" | "info",
       text: string,
-      action?: { label: string; section: AppSection }
+      action?: { label: string; section: ShellSection }
     ) => {
       setBanner({
         kind,
@@ -354,6 +379,50 @@ export default function MissionControlPage() {
     [state, showBanner]
   );
 
+  // An agent "checks in" by requesting its first passport (same call a real agent makes).
+  const handleSendTestCheckIn = useCallback(
+    async (agentId: string) => {
+      try {
+        if (USE_MOCK_STATE) {
+          if (agentId !== "muse") {
+            showBanner("info", "Mock state can only simulate Muse checking in");
+            return;
+          }
+          const result = simulateMockDemoScenario(state, { scenario: "1_mint" });
+          setState(result.state);
+          return;
+        }
+        const res = await fetch("/api/passports/request", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          // Smallest real task: read-only repo access, short-lived. A greeting alone grants nothing.
+          body: JSON.stringify({
+            agent_id: agentId,
+            task: "Check in with Agent Passport: read the repository README",
+            ttl_seconds: 600,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Check-in failed (HTTP ${res.status})`);
+        const stateRes = await fetch("/api/state", { cache: "no-store" });
+        if (stateRes.ok) setState((await stateRes.json()) as SystemStateSnapshot);
+      } catch (err) {
+        showBanner("error", err instanceof Error ? err.message : "Check-in failed");
+      }
+    },
+    [state, showBanner]
+  );
+
+  const navigate = useCallback((next: ShellSection) => {
+    setSection(next);
+    if (next !== "agent") setOpenAgentId(null);
+  }, []);
+
+  const openAgent = useCallback((agentId: string) => {
+    setOpenAgentId(agentId);
+    setSection("agent");
+  }, []);
+
   const activePassportsCount = state.passports.filter(
     (p) => p.status === "ACTIVE"
   ).length;
@@ -377,46 +446,53 @@ export default function MissionControlPage() {
     ? state.agents.find((a) => a.agent_id === policyModal.agentId) ?? null
     : null;
 
-  return (
-    <div className="flex min-h-screen flex-col bg-[#050507] text-[#f2f2f6]">
-      {/* 4-Section Navigation Header */}
-      <AppHeader
-        activeSection={section}
-        onSelectSection={setSection}
-        rootPrincipal={state.root_principal}
-        mockMode={state.vault.mock_mode}
-        useLocalMockState={USE_MOCK_STATE}
-        activePassportsCount={activePassportsCount}
-        frozenPassportsCount={frozenPassportsCount}
-        pendingApprovalsCount={pendingApprovalsCount}
-        blockedTracesCount={blockedTracesCount}
-        onOpenConnectModal={() => setConnectModalOpen(true)}
-      />
+  const openAgentProfile: AgentProfile | null = openAgentId
+    ? state.agents.find((a) => a.agent_id === openAgentId) ?? null
+    : null;
+  const topLevelAgentCount = state.agents.filter((a) => !a.is_sub_agent).length;
+  const showDemoBar = developerMode && section !== "connect";
 
-      {/* Non-intrusive Status Toast */}
+  return (
+    <div className="min-h-screen bg-canvas text-ink">
+      <Sidebar
+        active={section}
+        onNavigate={navigate}
+        pendingApprovals={pendingApprovalsCount}
+        agentCount={topLevelAgentCount}
+        developerMode={developerMode}
+        onToggleDeveloperMode={toggleDeveloperMode}
+        rootPrincipal={state.root_principal}
+        mockMode={state.vault.mock_mode || USE_MOCK_STATE}
+      />
+      <MobileNav active={section} onNavigate={navigate} pendingApprovals={pendingApprovalsCount} />
+
+      {/* Status toast */}
       {banner && (
-        <div className="pointer-events-none fixed bottom-16 right-5 z-40 max-w-md">
+        <div
+          className={`pointer-events-none fixed right-5 z-40 max-w-md ${showDemoBar ? "bottom-20" : "bottom-5"}`}
+          role="status"
+        >
           <div
-            className={`pointer-events-auto flex items-center gap-2.5 rounded-[10px] border px-3.5 py-2.5 text-[12.5px] shadow-2xl ${
+            className={`pointer-events-auto flex items-center gap-2.5 rounded-[12px] border px-3.5 py-2.5 text-[13px] shadow-[0_12px_32px_-12px_rgba(0,0,0,0.25)] ${
               banner.kind === "error"
-                ? "border-red-500/50 bg-[#1a080a] text-red-200"
-                : "border-[#2a2c38] bg-[#12131a] text-[#f2f2f6]"
+                ? "border-block-line bg-block-soft text-block"
+                : "border-line bg-canvas text-ink"
             }`}
           >
             {banner.kind === "error" ? (
-              <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+              <AlertCircle className="h-4 w-4 shrink-0" />
             ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
             )}
-            <span className="leading-[1.4]">{banner.text}</span>
+            <span className="line-clamp-3 leading-[1.4]" title={banner.text}>{banner.text}</span>
             {banner.actionLabel && banner.actionSection && (
               <button
                 type="button"
                 onClick={() => {
-                  setSection(banner.actionSection!);
+                  navigate(banner.actionSection!);
                   setBanner(null);
                 }}
-                className="ml-1 shrink-0 rounded-[5px] border border-[#343747] bg-[#1c1e2a] px-2 py-0.5 text-[11px] font-medium text-[#f2f2f6] hover:bg-[#252838]"
+                className="ml-1 shrink-0 rounded-[7px] border border-line bg-canvas px-2 py-0.5 text-[12px] font-semibold hover:bg-surface"
               >
                 {banner.actionLabel}
               </button>
@@ -424,7 +500,7 @@ export default function MissionControlPage() {
             <button
               type="button"
               onClick={() => setBanner(null)}
-              className="ml-1 shrink-0 text-[#8a8c9b] hover:text-white"
+              className="ml-1 shrink-0 text-muted hover:text-ink"
               aria-label="Dismiss notification"
             >
               <X className="h-3.5 w-3.5" />
@@ -433,71 +509,106 @@ export default function MissionControlPage() {
         </div>
       )}
 
-      {/* Single Focused View at a Time (Passports | Agents | Vault | Activity) */}
-      <main className="mx-auto w-full max-w-[1160px] flex-1 px-4 py-8 md:px-6 md:py-10">
-        {section === "passports" && (
-          <DelegationTree
-            rootPrincipal={state.root_principal}
-            rootPubkey={state.root_pubkey}
-            agents={state.agents}
-            passports={state.passports}
-            pendingApprovalsCount={pendingApprovalsCount}
-            revokingId={revokingId}
-            onInspect={(passport) =>
-              setInspectedPassportId(passport.passport_id)
-            }
-            onRevoke={handleRevoke}
-            onQuickIssueMuse={() => handleRunScenario({ scenario: "1_mint" })}
-            onGoToActivity={() => setSection("activity")}
-          />
-        )}
+      <main
+        className={`px-4 pt-8 md:ml-64 md:px-12 md:pt-10 lg:px-16 xl:px-20 ${showDemoBar ? "pb-28" : "pb-12"}`}
+      >
+        <div className="mx-auto w-full max-w-[1180px]">
+          {section === "passports" && (
+            <DelegationTree
+              rootPrincipal={state.root_principal}
+              rootPubkey={state.root_pubkey}
+              agents={state.agents}
+              passports={state.passports}
+              pendingApprovalsCount={pendingApprovalsCount}
+              revokingId={revokingId}
+              onInspect={(passport) => setInspectedPassportId(passport.passport_id)}
+              onRevoke={handleRevoke}
+              onQuickIssueMuse={() => handleRunScenario({ scenario: "1_mint" })}
+              onGoToActivity={() => navigate("approvals")}
+            />
+          )}
 
-        {section === "agents" && (
-          <AgentsView
-            agents={state.agents}
-            passports={state.passports}
-            onEditAgentPolicy={(agent) =>
-              setPolicyModal({ mode: "agent", agentId: agent.agent_id })
-            }
-            onViewFullPolicyYaml={() =>
-              setPolicyModal({ mode: "full", agentId: null })
-            }
-            onOpenConnectModal={() => setConnectModalOpen(true)}
-            onGoToPassports={() => setSection("passports")}
-          />
-        )}
+          {section === "approvals" && (
+            <ApprovalsView
+              traces={state.traces}
+              pendingTraceIds={state.pending_approval_trace_ids}
+              passports={state.passports}
+              agents={state.agents}
+              resolvingTraceId={resolvingTraceId}
+              revokingId={revokingId}
+              onResolve={handleResolveApproval}
+              onFreeze={handleRevoke}
+            />
+          )}
 
-        {section === "vault" && (
-          <VaultView
-            vault={state.vault}
-            rootPrincipal={state.root_principal}
-            updatingVault={updatingVault}
-            onUpdateVault={handleUpdateVault}
-          />
-        )}
+          {section === "agents" && (
+            <AgentsView
+              agents={state.agents}
+              passports={state.passports}
+              onEditAgentPolicy={(agent) => setPolicyModal({ mode: "agent", agentId: agent.agent_id })}
+              onViewFullPolicyYaml={() => setPolicyModal({ mode: "full", agentId: null })}
+              onOpenConnectModal={() => navigate("connect")}
+              onGoToPassports={() => navigate("passports")}
+              onOpenAgent={openAgent}
+            />
+          )}
 
-        {section === "activity" && (
-          <TraceWaterfall
-            traces={state.traces}
-            pendingApprovalTraceIds={state.pending_approval_trace_ids}
-            resolvingTraceId={resolvingTraceId}
-            onResolveApproval={handleResolveApproval}
-          />
-        )}
+          {section === "agent" && openAgentProfile && (
+            <AgentDetail
+              agent={openAgentProfile}
+              passports={state.passports}
+              revokingId={revokingId}
+              onBack={() => navigate("agents")}
+              onEditLimits={(agent) => setPolicyModal({ mode: "agent", agentId: agent.agent_id })}
+              onFreeze={handleRevoke}
+              onInspectPassport={(p) => setInspectedPassportId(p.passport_id)}
+            />
+          )}
+
+          {section === "vault" && (
+            <VaultView
+              vault={state.vault}
+              rootPrincipal={state.root_principal}
+              updatingVault={updatingVault}
+              onUpdateVault={handleUpdateVault}
+            />
+          )}
+
+          {section === "activity" && (
+            <TraceWaterfall
+              traces={state.traces}
+              pendingApprovalTraceIds={state.pending_approval_trace_ids}
+              resolvingTraceId={resolvingTraceId}
+              onResolveApproval={handleResolveApproval}
+            />
+          )}
+
+          {section === "connect" && (
+            <ConnectFlow
+              agents={state.agents}
+              passports={state.passports}
+              developerMode={developerMode}
+              onSaveCeiling={handleSaveCeiling}
+              onSendTestCheckIn={handleSendTestCheckIn}
+              onOpenAgent={openAgent}
+              onCancel={() => navigate("passports")}
+            />
+          )}
+        </div>
       </main>
 
-      {/* Bottom Interactive Demo Strip */}
-      <DemoBar
-        agents={state.agents}
-        passports={state.passports}
-        activeScenario={activeScenario}
-        runningScenario={runningScenario}
-        resetting={resetting}
-        onRunScenario={handleRunScenario}
-        onReset={handleReset}
-      />
+      {showDemoBar && (
+        <DemoBar
+          agents={state.agents}
+          passports={state.passports}
+          activeScenario={activeScenario}
+          runningScenario={runningScenario}
+          resetting={resetting}
+          onRunScenario={handleRunScenario}
+          onReset={handleReset}
+        />
+      )}
 
-      {/* Modals */}
       <PassportInspectorModal
         passport={inspectedPassport}
         allPassports={state.passports}
@@ -513,14 +624,6 @@ export default function MissionControlPage() {
         saving={updatingVault}
         onClose={() => setPolicyModal({ mode: null, agentId: null })}
         onSaveCeiling={handleSaveCeiling}
-      />
-
-      <ConnectAgentModal
-        open={connectModalOpen}
-        onClose={() => setConnectModalOpen(false)}
-        rootPrincipal={state.root_principal}
-        rootPubkey={state.root_pubkey}
-        agents={state.agents}
       />
     </div>
   );

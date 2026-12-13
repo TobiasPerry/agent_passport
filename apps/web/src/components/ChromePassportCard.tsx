@@ -65,9 +65,9 @@ export function ChromePassportCard({
             className="absolute"
             style={{
               left: "88%",
-              top: "24%",
+              top: "21%",
               width: "20%",
-              height: "42%",
+              height: "36%",
               borderRadius: "70% 0 0 40% / 50% 0 0 50%",
               background: frozen ? "#ffd9d2" : "#ffffff",
               filter: "blur(2.5px)",

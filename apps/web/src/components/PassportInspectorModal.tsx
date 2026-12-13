@@ -99,44 +99,48 @@ export function PassportInspectorModal({
 
   const statusTone =
     activeHop.status === "ACTIVE"
-      ? "text-emerald-400 border-emerald-500/40 bg-emerald-500/10"
-      : activeHop.status === "QUARANTINED"
-        ? "text-red-400 border-red-500/50 bg-red-500/10"
-        : activeHop.status === "REVOKED"
-          ? "text-red-300 border-red-500/30 bg-red-950/30"
-          : "text-[#A1A1A1] border-[#2E2E2E] bg-[#171717]";
+      ? "text-ink border-line bg-surface"
+      : activeHop.status === "QUARANTINED" || activeHop.status === "REVOKED"
+        ? "text-block border-block-line bg-block-soft"
+        : "text-muted border-line bg-surface";
+
+  const panel = "rounded-[12px] border border-line bg-surface p-3.5";
+  const label = "text-[12px] text-muted";
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/30 p-4"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-[8px] border border-[#2E2E2E] bg-[#0A0A0A] text-[#EDEDED]"
+        className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-[18px] border border-line bg-canvas text-ink shadow-[0_24px_60px_-20px_rgba(11,11,12,0.35)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start justify-between border-b border-[#2E2E2E] px-5 py-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <FileKey2 className="h-4 w-4 text-[#A1A1A1]" />
-              <h2 className="text-[16px] font-medium tracking-[-0.02em] text-[#EDEDED]">
-                Cryptographic Passport Inspector
+        <div className="flex items-start justify-between gap-4 border-b border-line px-6 py-5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <FileKey2 className="h-4 w-4 text-muted" />
+              <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-ink">
+                Signed passport proof
               </h2>
               <span
-                className={`rounded-[4px] border px-1.5 py-0.5 font-mono text-[11px] font-medium ${statusTone}`}
+                className={`rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium uppercase tracking-[0.04em] ${statusTone}`}
               >
                 {activeHop.status}
               </span>
             </div>
-            <p className="mt-1 font-mono text-[12px] text-[#A1A1A1]">
+            <p className="mt-1 text-[13px] text-muted">
+              The cryptographic record behind this pass, signed by your Vault.
+            </p>
+            <p className="mt-1 truncate font-mono text-[12px] text-faint">
               {activeHop.passport_id} · Depth {activeDepth} · Subject {activeHop.subject_agent_id}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-[6px] border border-transparent p-1.5 text-[#A1A1A1] transition-colors hover:border-[#2E2E2E] hover:bg-[#171717] hover:text-[#EDEDED]"
+            className="rounded-[9px] border border-transparent p-1.5 text-muted transition-colors hover:border-line hover:bg-surface hover:text-ink"
             aria-label="Close cryptographic inspector"
           >
             <X className="h-4 w-4" />
@@ -144,23 +148,24 @@ export function PassportInspectorModal({
         </div>
 
         {/* Chain of Trust Breadcrumb */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-[#2E2E2E] bg-[#000000] px-5 py-2.5 text-[12px]">
-          <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#2E2E2E] bg-[#0A0A0A] px-2 py-0.5 font-mono text-[11px] text-[#A1A1A1]">
-            <ShieldCheck className="h-3 w-3 text-emerald-400" />
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-line bg-surface px-6 py-3 text-[12px]">
+          <span className="mr-1 text-[12px] text-muted">Chain of trust</span>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-0.5 font-mono text-[11.5px] text-muted">
+            <ShieldCheck className="h-3 w-3 text-ink" />
             root:{rootPrincipal}
           </span>
           {chain.map((hop) => {
             const isSelected = hop.passport_id === activeHop.passport_id;
             return (
               <div key={hop.passport_id} className="flex items-center gap-1.5">
-                <ChevronRight className="h-3.5 w-3.5 text-[#666666]" />
+                <ChevronRight className="h-3.5 w-3.5 text-faint" />
                 <button
                   type="button"
                   onClick={() => setSelectedId(hop.passport_id)}
-                  className={`rounded-[4px] border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[11.5px] transition-colors ${
                     isSelected
-                      ? "border-[#EDEDED] bg-[#EDEDED] font-medium text-[#000000]"
-                      : "border-[#2E2E2E] bg-[#111111] text-[#EDEDED] hover:border-[#444444]"
+                      ? "border-ink bg-ink font-medium text-on-ink"
+                      : "border-line bg-canvas text-ink hover:border-line-strong hover:bg-surface"
                   }`}
                 >
                   {hop.passport_id}
@@ -171,51 +176,45 @@ export function PassportInspectorModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
           {/* Signed Mandate Intent */}
-          <div className="rounded-[6px] border border-[#2E2E2E] bg-[#000000] p-3.5">
-            <div className="flex items-center justify-between text-[11px] text-[#A1A1A1]">
-              <span>Signed Trusted Mandate Intent</span>
-              <span className="font-mono">
+          <div className={panel}>
+            <div className={`flex flex-wrap items-center justify-between gap-2 ${label}`}>
+              <span>What this pass allows (signed)</span>
+              <span className="font-mono text-faint">
                 {formatTimestamp(activeHop.issued_at)} to{" "}
                 {formatTimestamp(activeHop.expires_at)}
               </span>
             </div>
-            <p className="mt-1.5 text-[13px] leading-[1.5] text-[#EDEDED]">
+            <p className="mt-1.5 text-[14px] leading-[1.5] text-ink">
               &ldquo;{activeHop.mandate_intent}&rdquo;
             </p>
           </div>
 
           {/* Cryptographic Coordinates */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="rounded-[6px] border border-[#2E2E2E] bg-[#000000] p-3">
-              <div className="text-[11px] text-[#A1A1A1]">Issuer</div>
-              <div className="mt-1 truncate font-mono text-[12px] text-[#EDEDED]">
+            <div className={panel}>
+              <div className={label}>Issuer</div>
+              <div className="mt-1 truncate font-mono text-[12.5px] text-ink">
                 {activeHop.issuer_id}
               </div>
-              <div className="mt-2 text-[11px] text-[#A1A1A1]">
-                Root Authority Pubkey
-              </div>
-              <div className="mt-0.5 truncate font-mono text-[11px] text-[#A1A1A1]">
+              <div className={`mt-2.5 ${label}`}>Root authority public key</div>
+              <div className="mt-0.5 truncate font-mono text-[12px] text-muted">
                 {rootPubkey}
               </div>
             </div>
 
-            <div className="rounded-[6px] border border-[#2E2E2E] bg-[#000000] p-3">
-              <div className="text-[11px] text-[#A1A1A1]">
-                Subject Agent &amp; Pubkey
-              </div>
-              <div className="mt-1 truncate font-mono text-[12px] text-[#EDEDED]">
+            <div className={panel}>
+              <div className={label}>Agent</div>
+              <div className="mt-1 truncate font-mono text-[12.5px] text-ink">
                 {activeHop.subject_agent_id}
               </div>
-              <div className="mt-2 text-[11px] text-[#A1A1A1]">
-                Max Spend Cap
-              </div>
-              <div className="mt-0.5 font-mono text-[12px] tabular-nums text-[#EDEDED]">
+              <div className={`mt-2.5 ${label}`}>Spending limit</div>
+              <div className="mt-0.5 font-mono text-[12.5px] tabular-nums text-ink">
                 {formatUsd(activeHop.scope.max_spend_cents)}
                 {activeHop.scope.human_approval_above_cents !== undefined && (
-                  <span className="ml-2 text-amber-400">
-                    (HITL &gt; {formatUsd(activeHop.scope.human_approval_above_cents)})
+                  <span className="ml-2 text-ask-ink">
+                    (asks you above {formatUsd(activeHop.scope.human_approval_above_cents)})
                   </span>
                 )}
               </div>
@@ -223,24 +222,24 @@ export function PassportInspectorModal({
           </div>
 
           {/* Ed25519 Signature */}
-          <div className="rounded-[6px] border border-[#2E2E2E] bg-[#000000] p-3">
+          <div className={panel}>
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[11px] text-[#A1A1A1]">
+              <div className={`flex items-center gap-1.5 ${label}`}>
                 {activeHop.status === "ACTIVE" ? (
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                  <ShieldCheck className="h-3.5 w-3.5 text-ink" />
                 ) : (
-                  <ShieldAlert className="h-3.5 w-3.5 text-red-400" />
+                  <ShieldAlert className="h-3.5 w-3.5 text-block" />
                 )}
-                <span>Ed25519 Signature (Canonical Payload)</span>
+                <span>Ed25519 signature (canonical payload)</span>
               </div>
               <button
                 type="button"
                 onClick={() => copyText("sig", activeHop.signature)}
-                className="inline-flex items-center gap-1 text-[11px] text-[#A1A1A1] hover:text-[#EDEDED]"
+                className="inline-flex items-center gap-1 text-[12px] text-muted transition-colors hover:text-ink"
               >
                 {copiedKey === "sig" ? (
                   <>
-                    <Check className="h-3 w-3 text-emerald-400" />
+                    <Check className="h-3 w-3 text-ink" />
                     <span>Copied</span>
                   </>
                 ) : (
@@ -251,25 +250,25 @@ export function PassportInspectorModal({
                 )}
               </button>
             </div>
-            <div className="mt-1.5 break-all font-mono text-[11px] leading-[1.5] text-[#EDEDED]">
+            <div className="mt-1.5 break-all font-mono text-[11.5px] leading-[1.55] text-ink">
               {activeHop.signature}
             </div>
           </div>
 
           {/* Signed Canonical JSON */}
           <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <span className="text-[12px] font-medium text-[#EDEDED]">
-                Full Signed Passport JSON
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[13px] font-medium text-ink">
+                Full signed passport (JSON)
               </span>
               <button
                 type="button"
                 onClick={() => copyText("json", jsonPayload)}
-                className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#2E2E2E] bg-[#111111] px-2.5 py-1 text-[11px] font-medium text-[#EDEDED] hover:bg-[#171717]"
+                className="inline-flex items-center gap-1.5 rounded-[9px] border border-line bg-canvas px-2.5 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-surface"
               >
                 {copiedKey === "json" ? (
                   <>
-                    <Check className="h-3 w-3 text-emerald-400" />
+                    <Check className="h-3 w-3 text-ink" />
                     <span>Copied JSON</span>
                   </>
                 ) : (
@@ -280,7 +279,7 @@ export function PassportInspectorModal({
                 )}
               </button>
             </div>
-            <pre className="max-h-[240px] overflow-auto rounded-[6px] border border-[#2E2E2E] bg-[#000000] p-3.5 font-mono text-[11px] leading-[1.55] text-[#EDEDED]">
+            <pre className="max-h-[240px] overflow-auto rounded-[12px] border border-line bg-surface p-3.5 font-mono text-[11.5px] leading-[1.6] text-ink">
               <code>{jsonPayload}</code>
             </pre>
           </div>
