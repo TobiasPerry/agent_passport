@@ -49,7 +49,12 @@ export default function MissionControlPage() {
     fetch("/api/session", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { signed_in?: boolean; principal?: SignedInPrincipal | null } | null) => {
-        setSignedInPrincipal(data?.signed_in ? data.principal ?? null : null);
+        // The cookie is there (middleware checked) but the key may no longer be valid.
+        if (data && !data.signed_in) {
+          window.location.replace("/login");
+          return;
+        }
+        setSignedInPrincipal(data?.principal ?? null);
       })
       .catch(() => {});
   }, []);

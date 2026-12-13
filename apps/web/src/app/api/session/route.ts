@@ -24,12 +24,14 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const key = String((await request.formData()).get("key") ?? "").trim();
+  const form = await request.formData();
+  const key = String(form.get("key") ?? "").trim();
   const person = identifyHuman(key);
+  const next = safeNext(form.get("next"));
   // 303 so the browser follows with a GET. Relative, so it works behind any host name.
   const res = new NextResponse(null, {
     status: 303,
-    headers: { Location: person ? "/" : key ? "/login?wrong=1" : "/login" },
+    headers: { Location: person ? next : loginUrl(next, Boolean(key)) },
   });
   res.cookies.set(COOKIE, person ? key : "", {
     httpOnly: true,
@@ -39,4 +41,18 @@ export async function POST(request: Request) {
     maxAge: person ? 12 * 3600 : 0,
   });
   return res;
+}
+
+/** Only a path on this site, so the login form can't be used to send someone elsewhere. */
+function safeNext(value: FormDataEntryValue | null): string {
+  const next = typeof value === "string" ? value : "";
+  return next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") && !next.startsWith("/login") ? next : "/";
+}
+
+function loginUrl(next: string, wrong: boolean): string {
+  const params = new URLSearchParams();
+  if (wrong) params.set("wrong", "1");
+  if (next !== "/") params.set("next", next);
+  const query = params.toString();
+  return query ? `/login?${query}` : "/login";
 }
