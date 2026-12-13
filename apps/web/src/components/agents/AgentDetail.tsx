@@ -350,7 +350,7 @@ export function AgentDetail({
           <div className="flex flex-col gap-1">
             <h2 className="text-[20px] font-semibold tracking-[-0.02em]">Vault access</h2>
             <p className="text-[14px] text-muted">
-              Which of your keys and connected systems {meta.name} may ask for. It never sees the keys, and every
+              Which of the keys in your vault {meta.name} may ask for. It never sees the keys, and every
               passport still needs your approval.
             </p>
           </div>

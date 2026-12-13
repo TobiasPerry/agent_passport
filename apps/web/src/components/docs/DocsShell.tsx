@@ -5,7 +5,6 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   ChevronDown,
-  ChevronLeft,
   Globe,
   Menu,
   Search,
@@ -260,15 +259,6 @@ export function DocsShell({ children, toc, searchEntries }: DocsShellProps) {
               </kbd>
             </button>
 
-            <Link
-              href="/docs"
-              onClick={() => setMobileMenuOpen(false)}
-              className="mb-3 flex items-center gap-2 border-b border-line pb-3 text-[13.5px] font-medium text-ink"
-            >
-              <ChevronLeft className="h-3.5 w-3.5 text-muted" strokeWidth={1.8} />
-              <span>Agent Passport</span>
-            </Link>
-
             <SidebarTree
               items={DOCS_NAV}
               pathname={pathname}
@@ -295,14 +285,6 @@ export function DocsShell({ children, toc, searchEntries }: DocsShellProps) {
               ⌘ K
             </kbd>
           </button>
-
-          <Link
-            href="/docs"
-            className="mb-3.5 flex items-center gap-2 border-b border-line px-1 pb-3 text-[13.5px] font-medium text-ink transition-colors hover:text-muted"
-          >
-            <ChevronLeft className="h-3.5 w-3.5 text-muted" strokeWidth={1.8} />
-            <span>Agent Passport</span>
-          </Link>
 
           <SidebarTree items={DOCS_NAV} pathname={pathname} />
         </aside>

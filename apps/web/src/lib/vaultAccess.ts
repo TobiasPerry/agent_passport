@@ -8,6 +8,7 @@ import type {
   AgentRole,
   CapabilityScope,
   UpstreamMcpServerSummary,
+  VaultSummary,
 } from "@agent-passport/contracts";
 
 /** Services whose key lives in the vault (packages/core/src/catalog.ts). */
@@ -21,6 +22,40 @@ export type VaultEntry =
 export const entryKey = (e: VaultEntry) => (e.kind === "key" ? e.id : `mcp:${e.upstream.upstream_id}`);
 
 const uniq = <T,>(items: T[]) => [...new Set(items)];
+
+/**
+ * True when the vault can back this built-in service: it holds a key for it, or Safe demo mode
+ * simulates it. The wallet is always there.
+ */
+export function presetInVault(vault: VaultSummary, id: VaultKeyId): boolean {
+  if (id === "pagos" || vault.mock_mode) return true;
+  return id === "github"
+    ? Boolean(vault.connected_services?.github ?? vault.github_connected)
+    : Boolean(vault.connected_services?.[id]);
+}
+
+/** What the vault holds right now, in the order the Vault screen lists it, the wallet last. */
+export function vaultEntries(vault: VaultSummary, upstreams: readonly UpstreamMcpServerSummary[]): VaultEntry[] {
+  return [
+    ...VAULT_KEY_IDS.filter((id) => id !== "pagos" && presetInVault(vault, id)).map((id) => ({ kind: "key" as const, id })),
+    ...upstreams.filter((u) => u.enabled).map((upstream) => ({ kind: "system" as const, upstream })),
+    { kind: "key", id: "pagos" },
+  ];
+}
+
+/**
+ * `scope` without the built-in services the vault has no key for: what an agent can really ask
+ * for. The server applies the same rule when a passport is requested (backedByVault in core).
+ */
+export function inVault(scope: CapabilityScope, vault: VaultSummary): CapabilityScope {
+  const missing: string[] = VAULT_KEY_IDS.filter((id) => !presetInVault(vault, id));
+  if (!missing.length) return scope;
+  return {
+    ...scope,
+    providers: scope.providers.filter((p) => !missing.includes(p)),
+    actions: scope.actions.filter((a) => !missing.includes(a.split(":")[0])),
+  };
+}
 
 /** Mirrors serviceOf in the catalog: repos are "owner/name", merchants are bare domains. */
 function keyOfResource(resource: string): VaultKeyId {

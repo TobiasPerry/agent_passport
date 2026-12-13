@@ -16,6 +16,7 @@ import type {
 import { ChromePassportCard, passportNumberFor } from "@/components/ChromePassportCard";
 import { CeilingSummary, CodeBlock, GuideStep, StepRail, type Step } from "@/components/connect/ConnectFlow";
 import { VaultAccessPicker } from "@/components/connect/VaultAccessPicker";
+import { inVault } from "@/lib/vaultAccess";
 
 type ClientId = "claude-code" | "cursor" | "other";
 
@@ -348,7 +349,7 @@ export function SimpleConnect({
                 width={360}
               />
             </div>
-            {agent && <CeilingSummary agentName={shownName} ceiling={agent.ceiling_scope} />}
+            {agent && <CeilingSummary agentName={shownName} ceiling={inVault(agent.ceiling_scope, vault)} />}
             <p className="mt-2.5 text-[13px] leading-[20px] text-muted">
               This is the most {shownName} can ever be granted. Each passport you issue covers one task and is
               smaller than this.
@@ -391,7 +392,7 @@ export function SimpleConnect({
             </div>
             <div className="mt-10 flex w-full flex-col gap-1.5 border-t border-line pt-5">
               <span className="text-[13px] font-medium uppercase tracking-[0.08em] text-muted">Try saying</span>
-              <span className="text-[15px] leading-[22px]">&ldquo;{firstTask(agent?.ceiling_scope, upstreams)}&rdquo;</span>
+              <span className="text-[15px] leading-[22px]">&ldquo;{firstTask(agent ? inVault(agent.ceiling_scope, vault) : undefined, upstreams)}&rdquo;</span>
             </div>
           </div>
           <ChromePassportCard

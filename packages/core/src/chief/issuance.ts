@@ -20,7 +20,9 @@ import {
   getPassport,
   getPendingPassport,
   getRootKeys,
+  getServiceToken,
   getStoredAgent,
+  getVaultSecrets,
   isChainActive,
   recordApprovalVote,
   registerSubAgent,
@@ -409,7 +411,7 @@ export async function askForPassport(agentId: string, task: string, ttlSeconds =
   if (!agent || agent.is_sub_agent || !may.allowed) return deny(agent ? may.reasons : [`Unknown agent '${agentId}'`]);
 
   const llmStart = performance.now();
-  const proposal = await proposeScope(task, getAgentEffectivePermissions(agent.agent_id)!.ceiling_scope);
+  const proposal = await proposeScope(task, backedByVault(getAgentEffectivePermissions(agent.agent_id)!.ceiling_scope));
   const llmMs = performance.now() - llmStart;
   const scope = normalise(proposal.scope);
   if (isEmpty(scope)) {
@@ -432,6 +434,24 @@ export async function askForPassport(agentId: string, task: string, ttlSeconds =
   );
   savePendingPassport(trace.trace_id, { agent_id: agent.agent_id, task, scope, ttl_seconds: ttlSeconds, reasoning: proposal.reasoning });
   return { ok: false, pending: true, error: why, trace };
+}
+
+const KEYED_SERVICES = ["github", "slack", "linear", "vercel"];
+
+/**
+ * `ceiling` without the built-in services the vault holds no key for. Such a service would only
+ * be simulated, and that is what Safe demo mode is for: with it on, the ceiling is kept whole.
+ * Keys a person added themselves ("mcp") and the wallet are always in the vault.
+ */
+export function backedByVault(ceiling: CapabilityScope): CapabilityScope {
+  if (getVaultSecrets().mock_mode) return ceiling;
+  const missing = KEYED_SERVICES.filter((service) => !getServiceToken(service));
+  if (!missing.length) return ceiling;
+  return {
+    ...ceiling,
+    providers: ceiling.providers.filter((p) => !missing.includes(p)),
+    actions: ceiling.actions.filter((a) => !missing.includes(a.split(":")[0])),
+  };
 }
 
 /** A person answers a waiting passport request. Undefined when `traceId` is not one. */
