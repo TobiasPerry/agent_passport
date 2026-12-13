@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  AgentPassport,
   ExecutionRequest,
   ExecutionResult,
   TraceEvent,
@@ -26,6 +27,33 @@ import { judgeAction } from "./judge";
 const RANK: Record<Verdict, number> = { ALLOW: 0, ESCALATE: 1, DENY: 2 };
 const strictest = (a: Verdict, b: Verdict): Verdict => (RANK[a] >= RANK[b] ? a : b);
 
+declare global {
+  // eslint-disable-next-line no-var
+  var __agentPassportSpend: Map<string, number> | undefined;
+}
+
+// Cents spent per passport. On globalThis, like the store, so every API route shares it.
+const spend = () => (globalThis.__agentPassportSpend ??= new Map<string, number>());
+const spentBy = (passportId: string) => spend().get(passportId) ?? 0;
+
+// A helper's spending also counts against every passport above it.
+const lineage = (p: AgentPassport): AgentPassport[] =>
+  p.parent_passport ? [p, ...lineage(p.parent_passport)] : [p];
+
+function overBudget(p: AgentPassport, amount: number): string | undefined {
+  if (!amount) return undefined;
+  const n = lineage(p).find((n) => spentBy(n.passport_id) + amount > n.scope.max_spend_cents);
+  return (
+    n &&
+    `Amount ${amount}c exceeds spend cap ${n.scope.max_spend_cents}c (${spentBy(n.passport_id)}c already spent` +
+      `${n === p ? "" : `, parent passport '${n.passport_id}'`})`
+  );
+}
+
+const addSpend = (p: AgentPassport, amount: number) => {
+  for (const n of lineage(p)) spend().set(n.passport_id, spentBy(n.passport_id) + amount);
+};
+
 function record(
   req: ExecutionRequest,
   event_type: TraceEvent["event_type"],
@@ -51,6 +79,17 @@ function record(
 }
 
 async function run(req: ExecutionRequest): Promise<ExecutionResult> {
+  const amount = req.amount_cents ?? 0;
+  // Check and reserve with no await in between, so parallel payments can't both pass.
+  const over = overBudget(req.passport, amount);
+  if (over) return { ok: false, summary: over };
+  addSpend(req.passport, amount);
+  const result = await callVault(req);
+  if (!result.ok) addSpend(req.passport, -amount);
+  return result;
+}
+
+async function callVault(req: ExecutionRequest): Promise<ExecutionResult> {
   try {
     return await executeVaultAction({
       provider: req.provider,
@@ -89,9 +128,8 @@ export async function verifyAndExecute(
   if (!p.scope.allowed_resources.includes("*") && !p.scope.allowed_resources.includes(req.resource)) {
     reasons.push(`Resource '${req.resource}' not allowed`);
   }
-  if (amount > p.scope.max_spend_cents) {
-    reasons.push(`Amount ${amount}c exceeds spend cap ${p.scope.max_spend_cents}c`);
-  }
+  const over = overBudget(p, amount);
+  if (over) reasons.push(over);
   if (req.action === "pagos:pay" && amount <= 0) reasons.push("pagos:pay requires amount_cents > 0");
 
   const detMs = () => performance.now() - t0;
@@ -105,12 +143,13 @@ export async function verifyAndExecute(
   }
 
   const above = p.scope.human_approval_above_cents;
-  const detVerdict: Verdict = above !== undefined && amount > above ? "ESCALATE" : "ALLOW";
+  const total = spentBy(p.passport_id) + amount; // so splitting a payment does not avoid approval
+  const detVerdict: Verdict = above !== undefined && amount > 0 && total > above ? "ESCALATE" : "ALLOW";
   const deterministic: TraceEvent["deterministic"] = {
     verdict: detVerdict,
     reasons:
       detVerdict === "ESCALATE"
-        ? [`Amount ${amount}c exceeds human approval threshold ${above}c`]
+        ? [`Total of ${total}c exceeds human approval threshold ${above}c`]
         : ["All deterministic checks passed"],
     latency_ms: detMs(),
   };

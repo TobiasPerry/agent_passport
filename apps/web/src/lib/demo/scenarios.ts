@@ -263,7 +263,7 @@ export async function runDemoScenario(input: DemoRunInput): Promise<Result> {
               c.task ??
               (c.action === "pagos:pay"
                 ? `Pay ${c.resource ?? "vercel.com"} up to $${(c.amount_cents ?? 0) / 100}`
-                : `Perform ${c.action} on ${c.resource ?? repo}`),
+                : `${c.action.split(":").pop()?.replace(/_/g, " ")} on ${c.resource ?? repo}`),
           });
           if (!m.ok) return failed(scenario, "Mint", m);
           passport = m.passport;

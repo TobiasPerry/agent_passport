@@ -16,12 +16,11 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "eval:judge": "tsx evals/run.ts"
+    "eval:judge": "tsx evals/run.ts",
+    "eval:scopes": "tsx evals/scopes.ts"
   },
   "dependencies": {
     "@agent-passport/contracts": "*",
-    "@ai-sdk/google": "^4.0.139",
-    "@ai-sdk/openai": "^4.0.134",
     "ai": "^7.1.5",
     "zod": "^3.24.2"
   },

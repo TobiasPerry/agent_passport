@@ -98,16 +98,42 @@ try {
     assert.equal(r.status, 403);
   });
 
-  const big = await call("/api/passports/request", { agent_id: "muse", task: "Pay vercel.com up to $400" });
-  assert.equal(big.status, 200, "$400 muse passport");
-  const pay = () =>
-    run("custom", {
-      agent_id: "muse",
-      passport_id: big.data.passport.passport_id,
-      action: "pagos:pay",
-      resource: "vercel.com",
-      amount_cents: 30000,
+  const mint = async (task) => {
+    const r = await call("/api/passports/request", { agent_id: "muse", task });
+    assert.equal(r.status, 200, task);
+    return r.data.passport;
+  };
+  const payWith = (passport_id, amount_cents) =>
+    run("custom", { passport_id, action: "pagos:pay", resource: "vercel.com", amount_cents });
+  const pay = async () => payWith((await mint("Pay vercel.com up to $400")).passport_id, 30000);
+
+  const plan = await mint("Subscribe to the Vercel Pro plan, $20 per month");
+  await check("naming Vercel allows only vercel.com, only payments, $20", () => {
+    assert.deepEqual(plan.scope.allowed_resources, ["vercel.com"]);
+    assert.deepEqual(plan.scope.actions, ["pagos:pay"]);
+    assert.equal(plan.scope.max_spend_cents, 2000);
+  });
+  await check("the same $20 cannot be paid twice, even in parallel", async () => {
+    const both = await Promise.all([payWith(plan.passport_id, 2000), payWith(plan.passport_id, 2000)]);
+    assert.deepEqual(both.map((r) => r.trace.status).sort(), ["APPROVED", "BLOCKED"]);
+    assert.equal((await payWith(plan.passport_id, 1)).trace.status, "BLOCKED");
+  });
+  await check("a helper's spending counts against its parent", async () => {
+    const parent = await mint("Pay vercel.com up to $30");
+    const child = await call("/api/passports/delegate", {
+      parent_passport_id: parent.passport_id,
+      sub_agent_id: "billing-worker",
+      task: "Pay vercel.com up to $30",
     });
+    assert.equal((await payWith(child.data.passport.passport_id, 2000)).trace.status, "APPROVED");
+    assert.equal((await payWith(parent.passport_id, 2000)).trace.status, "BLOCKED");
+    assert.equal((await payWith(parent.passport_id, 1000)).trace.status, "APPROVED");
+  });
+  await check("splitting a payment does not avoid human approval", async () => {
+    const p = await mint("Pay vercel.com up to $400");
+    assert.equal((await payWith(p.passport_id, 20000)).trace.status, "APPROVED");
+    assert.equal((await payWith(p.passport_id, 10000)).trace.status, "PENDING_APPROVAL");
+  });
   const decide = (id, decision) => call(`/api/approvals/${id}`, { decision });
 
   const first = await pay();

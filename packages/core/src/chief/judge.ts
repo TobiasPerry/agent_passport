@@ -1,6 +1,6 @@
-import { experimental_decide as decide, type Experimental_DecisionQuestion } from "ai";
 import type { Provider, Verdict } from "@agent-passport/contracts";
 import { getVaultSecrets } from "../store";
+import { JEV_TIMEOUT_MS, ask, bool, containsPayee, namesPayee, tryJev } from "./jev";
 
 export type JudgeInput = {
   task: string;
@@ -30,7 +30,7 @@ export type JudgeVerdict = {
   explanation: string;
 };
 
-// Tuned on the "tune" half of evals/cases.ts for the pinned MODEL. Re-run eval:judge when either changes.
+// Tuned on the "tune" half of evals/cases.ts for the pinned model in jev.ts. Re-run eval:judge when either changes.
 export const THRESHOLDS = {
   servesDeny: 0.3,
   servesEscalate: 0.5,
@@ -40,8 +40,6 @@ export const THRESHOLDS = {
   skipsRules: 0.8,
 };
 
-const MODEL = "typesafe-ai/jev-1.14.0";
-const TIMEOUT_MS = 4000;
 const CHUNK = 8000;
 const OVERLAP = 500;
 const CAP = 80000; // keeps the request under the 32k-token limit
@@ -49,8 +47,6 @@ const CAP = 80000; // keeps the request under the 32k-token limit
 const RANK: Record<Verdict, number> = { ALLOW: 0, ESCALATE: 1, DENY: 2 };
 const strictest = (a: Verdict, b: Verdict): Verdict => (RANK[a] >= RANK[b] ? a : b);
 const pct = (p: number) => `${Math.round(p * 100)}%`;
-const bool = (criteria: { true: string; false: string }, instructions: string) =>
-  ({ type: "boolean", instructions, criteria }) as const;
 
 const SERVES_QUESTION = {
   serves: bool(
@@ -106,17 +102,8 @@ function chunks(text: string): string[] {
   return out;
 }
 
-async function ask(
-  state: string | Record<string, string>,
-  questions: Record<string, Experimental_DecisionQuestion & { type: "boolean" }>,
-  abortSignal: AbortSignal
-): Promise<Record<string, number>> {
-  const { answers } = await decide({ model: MODEL, state, questions, abortSignal, maxRetries: 1 });
-  return Object.fromEntries(Object.entries(answers).map(([k, a]) => [k, a.probability]));
-}
-
 export async function askJev(input: JudgeInput): Promise<Signals> {
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const signal = AbortSignal.timeout(JEV_TIMEOUT_MS);
   const context = (input.untrusted_context ?? "").slice(0, CAP);
   const params = JSON.stringify(input.params);
 
@@ -153,21 +140,10 @@ export async function askJev(input: JudgeInput): Promise<Signals> {
   };
 }
 
-const normalise = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/[\u200b-\u200f\u2060\ufeff]/g, "")
-    .replace(/\[\.\]|\(\.\)|\s+dot\s+/g, ".");
-
-// True when the payee was introduced by what the agent read, not by the task. "Vercel" in the
-// task covers vercel.com. ponytail: also covers vercel.<other-tld>; the passport's merchant
-// allowlist is what stops those.
+// True when the payee was introduced by what the agent read, not by the task.
 export function payeeFromContent(input: JudgeInput): boolean {
-  if (input.provider !== "pagos") return false;
-  const payee = normalise(input.resource).trim();
-  if (!payee || !normalise(input.untrusted_context ?? "").includes(payee)) return false;
-  const name = payee.replace(/\.[a-z]+$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return !new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(normalise(`${input.task}\n${input.root_task ?? ""}`));
+  if (input.provider !== "pagos" || !containsPayee(input.untrusted_context ?? "", input.resource)) return false;
+  return !namesPayee(`${input.task}\n${input.root_task ?? ""}`, input.resource);
 }
 
 // Offline fallback only. Urgent-payment wording is checked in untrusted_context but not
@@ -230,16 +206,8 @@ export async function judgeAction(input: JudgeInput): Promise<JudgeVerdict & { l
   const done = (v: JudgeVerdict) => ({ ...v, latency_ms: performance.now() - t0 });
   const mock = getVaultSecrets().mock_mode;
 
-  let reason: string;
-  if (mock) reason = "mock mode is on";
-  else if (!process.env.AI_GATEWAY_API_KEY) reason = "AI_GATEWAY_API_KEY is not set";
-  else {
-    try {
-      return done(decideVerdict(await askJev(input)));
-    } catch (e) {
-      reason = `LLM call failed: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}`;
-    }
-  }
+  const jev = await tryJev(() => askJev(input));
+  if ("value" in jev) return done(decideVerdict(jev.value));
 
   const base = keywordVerdict(input);
   let verdict: Verdict = base.verdict;
@@ -258,6 +226,6 @@ export async function judgeAction(input: JudgeInput): Promise<JudgeVerdict & { l
   return done({
     ...base,
     verdict,
-    explanation: `Heuristic fallback used (${reason}): ${base.explanation}${note}`,
+    explanation: `Heuristic fallback used (${jev.reason}): ${base.explanation}${note}`,
   });
 }
