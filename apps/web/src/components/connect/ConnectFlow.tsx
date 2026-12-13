@@ -431,7 +431,7 @@ export function ConnectFlow({
               Which agent are you connecting?
             </h1>
             <p className="text-[16px] leading-6 text-muted">
-              Connect via MCP OAuth 2.1 + CIMD or headless Ed25519 SDK. Your keys stay locked in the Vault and every tool call passes through the Chief.
+              Connect via MCP OAuth 2.1 + CIMD or headless Ed25519 SDK. Your keys stay locked in the Vault and every tool call passes border control.
             </p>
           </div>
 
@@ -702,7 +702,7 @@ export function ConnectFlow({
                 n={3}
                 title={
                   <>
-                    Give it house rules <span className="font-normal text-muted">· enforced by Chief</span>
+                    Add endorsements <span className="font-normal text-muted">· checked by border control</span>
                   </>
                 }
                 hint="Plain-language rules signed cryptographically into every passport this agent carries."

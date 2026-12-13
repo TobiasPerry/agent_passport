@@ -60,10 +60,10 @@ function humanHeadline(trace: TraceEvent): string {
     trace.amount_cents !== undefined ? formatUsd(trace.amount_cents) : null;
 
   if (trace.semantic?.injection_detected || trace.event_type === "QUARANTINE") {
-    return `Hijack stopped · ${agent} auto-frozen`;
+    return `Hijack stopped · ${agent}'s passport suspended`;
   }
   if (trace.event_type === "REVOKE") {
-    return `${agent} passport frozen`;
+    return `${agent}'s passport revoked`;
   }
   if (trace.event_type === "AUTH_DENIED") {
     return trace.agent_id === "authority"
@@ -86,8 +86,8 @@ function humanHeadline(trace: TraceEvent): string {
   }
   if (trace.event_type === "DELEGATE") {
     return trace.status === "BLOCKED"
-      ? `Blocked helper pass escalation`
-      : `Issued narrowed helper pass`;
+      ? `Blocked a sub-passport asking for more`
+      : `Issued a narrower sub-passport`;
   }
   if (trace.event_type === "APPROVE" && trace.status === "PENDING_APPROVAL") {
     return `One approval for ${agent}, waiting for another`;
@@ -170,7 +170,7 @@ export function TraceWaterfall({
         <div>
           <div className="flex items-center gap-2.5">
             <h1 className="text-[26px] font-semibold tracking-[-0.03em] text-ink">
-              Activity
+              Travel log
             </h1>
             {pendingCount > 0 && (
               <span className="rounded-full bg-ask-soft px-2.5 py-0.5 text-[12px] font-medium tabular-nums text-ask-ink">

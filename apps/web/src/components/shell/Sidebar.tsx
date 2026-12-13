@@ -10,7 +10,8 @@ export type ShellSection =
   | "vault"
   | "activity"
   | "connect"
-  | "agent";
+  | "agent"
+  | "passport";
 
 interface SidebarProps {
   active: ShellSection;
@@ -25,10 +26,10 @@ interface SidebarProps {
 
 const NAV: { id: ShellSection; label: string; icon: typeof BookOpen }[] = [
   { id: "passports", label: "Passports", icon: BookOpen },
-  { id: "approvals", label: "Approvals", icon: Check },
+  { id: "approvals", label: "Checkpoint", icon: Check },
   { id: "agents", label: "Agents", icon: Bot },
   { id: "vault", label: "Vault", icon: Lock },
-  { id: "activity", label: "Activity", icon: Activity },
+  { id: "activity", label: "Travel log", icon: Activity },
 ];
 
 function principalLabel(rootPrincipal: string) {
@@ -49,7 +50,7 @@ export function Sidebar({
 }: SidebarProps) {
   const who = principalLabel(rootPrincipal);
   const inConnect = active === "connect";
-  const navActive: ShellSection = active === "agent" ? "agents" : active;
+  const navActive: ShellSection = active === "agent" ? "agents" : active === "passport" ? "passports" : active;
 
   return (
     <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col gap-7 border-r border-line bg-surface px-4 pb-5 pt-6 md:flex">
@@ -147,7 +148,7 @@ export function MobileNav({
   onNavigate,
   pendingApprovals,
 }: Pick<SidebarProps, "active" | "onNavigate" | "pendingApprovals">) {
-  const navActive: ShellSection = active === "agent" ? "agents" : active;
+  const navActive: ShellSection = active === "agent" ? "agents" : active === "passport" ? "passports" : active;
   return (
     <div className="sticky top-0 z-30 border-b border-line bg-canvas/95 backdrop-blur md:hidden">
       <div className="flex items-center justify-between px-4 py-3">

@@ -126,7 +126,7 @@ export function ChromePassportCard({
               </div>
               <div className="flex flex-col items-end gap-[3px]">
                 <span style={{ fontSize: 13 * scale }} className="font-medium tracking-[0.08em]">
-                  {status === "draft" ? "DRAFT" : frozen ? "FROZEN" : "TYPE P"}
+                  {status === "draft" ? "DRAFT" : frozen ? "REVOKED" : "TYPE P"}
                 </span>
                 <span style={{ fontSize: Math.max(9, 10 * scale) }} className="tracking-[0.12em] text-[#8c8c89]">
                   CODE AGP

@@ -42,7 +42,7 @@ export function AgentDetail({
   const active = mine.filter((p) => p.status === "ACTIVE");
   const latest = mine[0] ?? null;
   const frozen = !!latest && (latest.status === "QUARANTINED" || latest.status === "REVOKED");
-  const status = active.length > 0 ? "Active" : frozen ? "Frozen" : "No passport yet";
+  const status = active.length > 0 ? "Active" : frozen ? "Revoked" : "No passport yet";
   const ceiling = agent.ceiling_scope;
 
   return (
@@ -68,10 +68,10 @@ export function AgentDetail({
             <h1 className="text-[40px] font-semibold leading-[44px] tracking-[-0.03em]">{meta.name}</h1>
             <span
               className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold ${
-                status === "Frozen" ? "bg-block-soft text-block" : "bg-surface text-ink"
+                status === "Revoked" ? "bg-block-soft text-block" : "bg-surface text-ink"
               }`}
             >
-              <span className={`h-1.5 w-1.5 rounded-full ${status === "Frozen" ? "bg-block" : status === "Active" ? "bg-ink" : "bg-faint"}`} />
+              <span className={`h-1.5 w-1.5 rounded-full ${status === "Revoked" ? "bg-block" : status === "Active" ? "bg-ink" : "bg-faint"}`} />
               {status}
             </span>
           </div>
@@ -97,7 +97,7 @@ export function AgentDetail({
                   }}
                   className="flex h-10 items-center rounded-[9px] border border-block-line px-4 text-[14px] font-semibold text-block hover:bg-block-soft disabled:opacity-60"
                 >
-                  {revokingId ? "Freezing…" : `Freeze ${meta.name}`}
+                  {revokingId ? "Revoking…" : `Revoke ${meta.name}'s passports`}
                 </button>
                 <button
                   type="button"
@@ -107,7 +107,7 @@ export function AgentDetail({
                   }}
                   className="flex h-10 items-center rounded-[9px] bg-block px-4 text-[14px] font-semibold text-white hover:opacity-90 disabled:opacity-60"
                 >
-                  Freeze &amp; Undo Actions
+                  Revoke &amp; undo actions
                 </button>
               </>
             )}
@@ -118,7 +118,7 @@ export function AgentDetail({
       <div className="mt-10 flex gap-7 border-b border-line text-[14px] font-semibold" role="tablist">
         {(
           [
-            ["rules", "House rules"],
+            ["rules", "Endorsements"],
             ["permissions", "Permissions"],
             ["passports", `Passports issued · ${mine.length}`],
           ] as const
@@ -139,7 +139,7 @@ export function AgentDetail({
       {tab === "rules" && (
         <section className="mt-7 flex max-w-[860px] flex-col gap-4">
           <div className="flex flex-col gap-1">
-            <h2 className="text-[20px] font-semibold tracking-[-0.02em]">House rules</h2>
+            <h2 className="text-[20px] font-semibold tracking-[-0.02em]">Endorsements</h2>
             <p className="text-[14px] text-muted">
               Plain-language rules on top of permissions, like &quot;only spend on groceries&quot;. Helpers can get
               stricter rules, never looser ones.
@@ -206,7 +206,7 @@ export function AgentDetail({
                         p.status === "ACTIVE" ? "text-ink" : p.status === "EXPIRED" ? "text-muted" : "text-block"
                       }`}
                     >
-                      {p.status === "ACTIVE" ? "Active" : p.status === "EXPIRED" ? "Expired" : "Frozen"}
+                      {p.status === "ACTIVE" ? "Active" : p.status === "EXPIRED" ? "Expired" : p.status === "QUARANTINED" ? "Suspended" : "Revoked"}
                     </span>
                   </button>
                 </li>

@@ -127,7 +127,7 @@ export function HouseRulesEditor({
       <p className="flex items-center gap-1.5 text-[12px] leading-[18px] text-muted">
         <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-ink" />
         <span>
-          Signed into every passport issued for this agent, enforced by the Chief, and inherited by sub-agents.
+          Signed into every passport issued for this agent, checked by border control, and carried into every sub-passport.
         </span>
       </p>
     </div>

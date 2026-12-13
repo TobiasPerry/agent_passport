@@ -33,10 +33,10 @@ const DEMO_BEATS: {
   tone: "neutral" | "ask" | "block";
 }[] = [
   { id: "1_mint", label: "Issue Muse pass", tone: "neutral" },
-  { id: "2_delegate_exec", label: "Helper pass & run", tone: "neutral" },
+  { id: "2_delegate_exec", label: "Sub-passport & run", tone: "neutral" },
   { id: "3_escalation", label: "Limit block", tone: "ask" },
-  { id: "4_injection", label: "Hijack freeze", tone: "block" },
-  { id: "5_kill_switch", label: "Kill switch", tone: "neutral" },
+  { id: "4_injection", label: "Hijack suspended", tone: "block" },
+  { id: "5_kill_switch", label: "Revoke all", tone: "neutral" },
 ];
 
 const FIELD_CLASS =

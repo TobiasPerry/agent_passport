@@ -5,12 +5,14 @@ import {
   ArrowRight,
   FileCode2,
   GitBranch,
+  Hash,
   Link2,
+  ListChecks,
   Loader2,
   Lock,
   ShieldCheck,
   SlidersHorizontal,
-  Wallet,
+  Triangle,
 } from "lucide-react";
 import type {
   AgentPassport,
@@ -92,7 +94,7 @@ export function AgentsView({
             Agents
           </h1>
           <p className="mt-1 text-[14.5px] text-muted">
-            Set spending caps, allowed tools, live guardrails, and signed house rules for each agent.
+            Set spending caps, allowed tools, live guardrails, and endorsements for each agent.
           </p>
         </div>
 
@@ -165,7 +167,7 @@ export function AgentsView({
                   ) : frozenPass ? (
                     <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-block-line bg-block-soft px-2.5 py-0.5 text-[11.5px] font-medium text-block">
                       <span className="h-1.5 w-1.5 rounded-full bg-block" />
-                      Frozen
+                      Revoked
                     </span>
                   ) : (
                     <span className="shrink-0 rounded-full bg-surface px-2.5 py-0.5 text-[11.5px] text-muted">
@@ -303,6 +305,48 @@ export function AgentsView({
 // DEDICATED VIEW: VAULT (Keys + Services + Universal Downstream MCP Proxy)
 // ============================================================================
 
+type VaultServiceId = "github" | "slack" | "linear" | "vercel";
+
+interface VaultServiceDef {
+  id: VaultServiceId;
+  name: string;
+  icon: typeof GitBranch;
+  /** Plain-language summary of the visas this key can back (see packages/core/src/catalog.ts). */
+  visas: string;
+  placeholder: string;
+}
+
+const VAULT_SERVICES: VaultServiceDef[] = [
+  {
+    id: "github",
+    name: "GitHub",
+    icon: GitBranch,
+    visas: "Read code and files, list repos and issues, open issues, comment, open pull requests",
+    placeholder: "Paste a GitHub token (ghp_…)",
+  },
+  {
+    id: "slack",
+    name: "Slack",
+    icon: Hash,
+    visas: "Read channels, post messages",
+    placeholder: "Paste a Slack bot token (xoxb-…)",
+  },
+  {
+    id: "linear",
+    name: "Linear",
+    icon: ListChecks,
+    visas: "List tickets, create tickets, comment on tickets",
+    placeholder: "Paste a Linear API key (lin_api_…)",
+  },
+  {
+    id: "vercel",
+    name: "Vercel",
+    icon: Triangle,
+    visas: "List deploys, redeploy",
+    placeholder: "Paste a Vercel token",
+  },
+];
+
 interface VaultViewProps {
   vault: VaultSummary;
   upstreams?: UpstreamMcpServerSummary[];
@@ -322,14 +366,11 @@ export function VaultView({
   onRefreshState,
   onUpstreamsChange,
 }: VaultViewProps) {
-  const [githubTokenInput, setGithubTokenInput] = useState("");
+  // Which key row has its inline form open. Only one at a time.
+  const [editing, setEditing] = useState<VaultServiceId | null>(null);
+  const [tokenInput, setTokenInput] = useState("");
   const [githubRepoInput, setGithubRepoInput] = useState(vault.github_default_repo);
   const [repoDirty, setRepoDirty] = useState(false);
-
-  // Additional first-party service tokens (Slack / Linear / Vercel)
-  const [slackToken, setSlackToken] = useState("");
-  const [linearToken, setLinearToken] = useState("");
-  const [vercelToken, setVercelToken] = useState("");
 
   // Keep githubRepoInput synced with live state unless user is typing
   useEffect(() => {
@@ -344,277 +385,304 @@ export function VaultView({
       ? Math.min(100, Math.round((vault.pagos_spent_cents / totalBudget) * 100))
       : 0;
 
-  const handleSaveGithub = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const payload: VaultUpdateInput = {};
-    if (githubTokenInput.trim()) payload.github_token = githubTokenInput.trim();
-    if (
-      githubRepoInput.trim() &&
-      githubRepoInput.trim() !== vault.github_default_repo
-    ) {
-      payload.github_default_repo = githubRepoInput.trim();
-    }
-    if (Object.keys(payload).length === 0) return;
-    await onUpdateVault(payload);
-    setGithubTokenInput("");
+  const services = vault.connected_services ?? {};
+  const isConnected = (id: VaultServiceId): boolean =>
+    id === "github"
+      ? Boolean(services.github ?? vault.github_connected)
+      : Boolean(services[id]);
+  const connectedCount = VAULT_SERVICES.filter((s) => isConnected(s.id)).length;
+
+  const openForm = (id: VaultServiceId) => {
+    setEditing(id);
+    setTokenInput("");
+    setRepoDirty(false);
+    setGithubRepoInput(vault.github_default_repo);
+  };
+
+  const closeForm = () => {
+    setEditing(null);
+    setTokenInput("");
     setRepoDirty(false);
   };
 
-  const handleSaveServiceTokens = async (e: React.FormEvent) => {
+  const repoChanged =
+    githubRepoInput.trim() !== "" &&
+    githubRepoInput.trim() !== vault.github_default_repo;
+  const canSave =
+    !updatingVault &&
+    (tokenInput.trim() !== "" || (editing === "github" && repoChanged));
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const tokens: Record<string, string> = {};
-    if (slackToken.trim()) tokens.slack = slackToken.trim();
-    if (linearToken.trim()) tokens.linear = linearToken.trim();
-    if (vercelToken.trim()) tokens.vercel = vercelToken.trim();
-    if (Object.keys(tokens).length === 0) return;
-    await onUpdateVault({ service_tokens: tokens });
-    setSlackToken("");
-    setLinearToken("");
-    setVercelToken("");
+    if (!editing) return;
+    const token = tokenInput.trim();
+
+    if (editing === "github") {
+      const payload: VaultUpdateInput = {};
+      if (token) payload.github_token = token;
+      if (repoChanged) payload.github_default_repo = githubRepoInput.trim();
+      if (Object.keys(payload).length === 0) return;
+      await onUpdateVault(payload);
+    } else {
+      if (!token) return;
+      await onUpdateVault({ service_tokens: { [editing]: token } });
+    }
+    closeForm();
   };
 
   const inputClass =
-    "mt-1.5 h-10 w-full rounded-[10px] border border-line bg-canvas px-3 font-mono text-[12.5px] text-ink placeholder:text-faint transition-colors focus:border-ink focus:outline-none";
-
-  const services = vault.connected_services ?? {};
+    "h-10 w-full rounded-[10px] border border-line bg-canvas px-3 font-mono text-[12.5px] text-ink placeholder:font-sans placeholder:text-faint transition-colors focus:border-ink focus:outline-none";
 
   return (
-    <section className="mx-auto w-full max-w-[960px] space-y-7">
+    <section className="mx-auto w-full max-w-[960px] space-y-10">
       {/* Page Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-[26px] font-semibold tracking-[-0.03em] text-ink">
+        <div className="max-w-[560px]">
+          <h1 className="text-[40px] font-semibold leading-[1.05] tracking-[-0.035em] text-ink">
             Vault
           </h1>
-          <p className="mt-1 text-[14.5px] text-muted">
-            Your real API tokens, spend wallet, and downstream MCP servers stay locked server-side. Agents never see them.
+          <p className="mt-2.5 text-[15px] leading-[1.5] text-muted">
+            Your keys and money stay here. Agents never see them, they only get visas.
           </p>
         </div>
 
         <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-canvas px-3 py-1 text-[12.5px] font-medium text-ink">
           <Lock className="h-3.5 w-3.5 text-muted" />
           <span>
-            Server-Only <span className="text-faint">·</span>{" "}
+            Server-only <span className="text-faint">·</span>{" "}
             <span className="capitalize">{rootPrincipal}</span>
           </span>
         </span>
       </div>
 
-      {/* Primary Cards: Pagos Wallet + GitHub */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {/* Wallet / Pagos Card */}
-        <div className="flex flex-col justify-between rounded-[14px] border border-line bg-canvas p-6">
+      {/* Wallet + keys summary */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+        <div className="flex flex-col justify-between rounded-[14px] bg-ink p-7 text-on-ink">
           <div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-line bg-surface">
-                  <Wallet className="h-4 w-4 text-ink" />
-                </div>
-                <div>
-                  <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-ink">
-                    Pagos Wallet
-                  </h2>
-                  <p className="text-[12.5px] text-muted">
-                    What your agents can spend from
-                  </p>
-                </div>
-              </div>
-              <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11.5px] font-medium text-ink">
-                Protected
-              </span>
+            <div className="text-[12.5px] font-medium text-on-ink/60">
+              Payments wallet · Pagos
             </div>
-
-            <div className="mt-7">
-              <div className="text-[12.5px] text-muted">Available balance</div>
-              <div className="mt-1 font-mono text-[34px] font-semibold tracking-[-0.03em] tabular-nums text-ink">
-                {formatUsd(vault.pagos_balance_cents)}
-              </div>
-            </div>
-
-            <div className="mt-5">
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
-                <div
-                  className="h-full rounded-full bg-ink transition-all duration-300"
-                  style={{ width: `${spentPercent}%` }}
-                />
-              </div>
-              <div className="mt-2 flex items-center justify-between text-[12.5px] tabular-nums text-muted">
-                <span>Spent {formatUsd(vault.pagos_spent_cents)}</span>
-                <span>Budget {formatUsd(totalBudget)}</span>
-              </div>
+            <div className="mt-3 text-[44px] font-semibold leading-none tracking-[-0.035em] tabular-nums">
+              {formatUsd(vault.pagos_balance_cents)}
             </div>
           </div>
 
-          <p className="mt-6 border-t border-line pt-4 text-[12.5px] leading-[1.5] text-muted">
-            Cumulative subtree spend caps and kill-switch refunds are enforced deterministically.
-          </p>
-        </div>
-
-        {/* GitHub Account Card */}
-        <div className="flex flex-col justify-between rounded-[14px] border border-line bg-canvas p-6">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-line bg-surface">
-                  <GitBranch className="h-4 w-4 text-ink" />
-                </div>
-                <div>
-                  <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-ink">
-                    GitHub
-                  </h2>
-                  <p className="text-[12.5px] text-muted">
-                    Repos, issues &amp; pull requests
-                  </p>
-                </div>
-              </div>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
-                  vault.mock_mode
-                    ? "bg-ask-soft text-ask-ink"
-                    : vault.github_connected
-                      ? "border border-line bg-canvas text-ink"
-                      : "bg-surface text-muted"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    vault.mock_mode
-                      ? "bg-ask"
-                      : vault.github_connected
-                        ? "bg-ink"
-                        : "bg-faint"
-                  }`}
-                />
-                {vault.mock_mode
-                  ? "Demo mode"
-                  : vault.github_connected
-                    ? "Connected"
-                    : "Not set"}
-              </span>
+          <div className="mt-8">
+            <div
+              className="h-1 w-full overflow-hidden rounded-full bg-ink-2"
+              role="progressbar"
+              aria-label="Wallet spent"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={spentPercent}
+            >
+              <div
+                className="h-full rounded-full bg-on-ink transition-all duration-300"
+                style={{ width: `${spentPercent}%` }}
+              />
             </div>
-
-            <form onSubmit={handleSaveGithub} className="mt-6 space-y-4">
-              <div>
-                <label className="block text-[12.5px] font-medium text-ink">
-                  Access token{" "}
-                  <span className="font-mono font-normal text-faint">
-                    ({vault.github_token_masked || "not configured"})
-                  </span>
-                </label>
-                <input
-                  type="password"
-                  value={githubTokenInput}
-                  onChange={(e) => setGithubTokenInput(e.target.value)}
-                  placeholder="Paste new GitHub token (ghp_...)"
-                  className={inputClass}
-                />
-              </div>
-
-              <div>
-                <label className="block text-[12.5px] font-medium text-ink">
-                  Default repository
-                </label>
-                <input
-                  type="text"
-                  value={githubRepoInput}
-                  onChange={(e) => {
-                    setRepoDirty(true);
-                    setGithubRepoInput(e.target.value);
-                  }}
-                  placeholder="owner/repo"
-                  className={inputClass}
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={updatingVault}
-                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-ink px-4 text-[13px] font-medium text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-50"
-              >
-                {updatingVault && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>Save GitHub settings</span>
-              </button>
-            </form>
+            <div className="mt-2.5 flex items-center justify-between text-[12.5px] tabular-nums text-on-ink/60">
+              <span>{formatUsd(vault.pagos_spent_cents)} spent</span>
+              <span>Budget {formatUsd(totalBudget)}</span>
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* Connected First-Party Services (Slack, Linear, Vercel) */}
-      <div className="rounded-[14px] border border-line bg-canvas p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-[15.5px] font-semibold text-ink">
-              Additional First-Party Services
-            </h2>
-            <p className="mt-0.5 text-[12.5px] text-muted">
-              Optional tokens for Slack, Linear, and Vercel actions (simulated when empty or in demo mode).
+        <div className="flex flex-col justify-between rounded-[14px] border border-line bg-canvas p-7">
+          <div className="text-[44px] font-semibold leading-none tracking-[-0.035em] tabular-nums text-ink">
+            {connectedCount}
+            <span className="text-faint">/{VAULT_SERVICES.length}</span>
+          </div>
+          <div className="mt-8">
+            <div className="text-[14px] font-medium text-ink">Keys connected</div>
+            <p className="mt-1 text-[13px] leading-[1.5] text-muted">
+              Agents only ever receive visas backed by these keys.
             </p>
           </div>
-          <div className="flex items-center gap-1.5 text-[11.5px]">
-            {(["slack", "linear", "vercel"] as const).map((svc) => (
-              <span
-                key={svc}
-                className={`rounded-full px-2.5 py-0.5 font-medium capitalize ${
-                  services[svc]
-                    ? "border border-line bg-canvas text-ink"
-                    : "bg-surface text-muted"
-                }`}
-              >
-                {svc}: {services[svc] ? "Live" : "Mock"}
-              </span>
-            ))}
-          </div>
         </div>
-
-        <form onSubmit={handleSaveServiceTokens} className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-4">
-          <input
-            type="password"
-            value={slackToken}
-            onChange={(e) => setSlackToken(e.target.value)}
-            placeholder="Slack Bot Token (xoxb-...)"
-            className="h-9 rounded-[9px] border border-line bg-canvas px-3 font-mono text-[12px] text-ink focus:border-ink focus:outline-none"
-          />
-          <input
-            type="password"
-            value={linearToken}
-            onChange={(e) => setLinearToken(e.target.value)}
-            placeholder="Linear API Key (lin_api_...)"
-            className="h-9 rounded-[9px] border border-line bg-canvas px-3 font-mono text-[12px] text-ink focus:border-ink focus:outline-none"
-          />
-          <input
-            type="password"
-            value={vercelToken}
-            onChange={(e) => setVercelToken(e.target.value)}
-            placeholder="Vercel Token"
-            className="h-9 rounded-[9px] border border-line bg-canvas px-3 font-mono text-[12px] text-ink focus:border-ink focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={updatingVault}
-            className="h-9 rounded-[9px] border border-line bg-canvas px-3 text-[12.5px] font-medium text-ink hover:bg-surface disabled:opacity-50"
-          >
-            Save Service Keys
-          </button>
-        </form>
       </div>
 
-      {/* Connected Downstream MCP Systems */}
-      <ConnectedSystems
-        upstreams={upstreams}
-        onUpstreamsChange={(next) => {
-          onUpstreamsChange?.(next);
-          void onRefreshState?.();
-        }}
-      />
+      {/* Keys */}
+      <div>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-ink">Keys</h2>
+          <span className="text-[13px] tabular-nums text-muted">
+            {VAULT_SERVICES.length} services · {connectedCount} connected
+          </span>
+        </div>
+
+        <ul className="mt-3 divide-y divide-line overflow-hidden rounded-[14px] border border-line bg-canvas">
+          {VAULT_SERVICES.map((svc) => {
+            const connected = isConnected(svc.id);
+            const open = editing === svc.id;
+            const Icon = svc.icon;
+            const maskedKey = connected
+              ? svc.id === "github"
+                ? vault.github_token_masked || "••••••••"
+                : "••••••••"
+              : "—";
+            const detail =
+              svc.id === "github" && vault.github_default_repo
+                ? connected
+                  ? `Default repo ${vault.github_default_repo}`
+                  : `Not connected yet · default repo ${vault.github_default_repo}`
+                : connected
+                  ? "Agents reach it only through border control"
+                  : vault.mock_mode
+                    ? "Not connected yet · simulated in demo mode"
+                    : "Not connected yet";
+
+            return (
+              <li key={svc.id}>
+                <div className="grid grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 px-5 py-4 md:grid-cols-[40px_168px_minmax(0,1fr)_104px_92px]">
+                  {/* Logo */}
+                  <div className="order-1 flex h-10 w-10 items-center justify-center rounded-[10px] border border-line bg-surface md:order-none">
+                    <Icon className="h-[18px] w-[18px] text-ink" aria-hidden />
+                  </div>
+
+                  {/* Name + masked key */}
+                  <div className="order-2 min-w-0 md:order-none">
+                    <div className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">
+                      {svc.name}
+                    </div>
+                    <div className="truncate font-mono text-[12px] text-muted">{maskedKey}</div>
+                  </div>
+
+                  {/* Visas */}
+                  <div className="order-4 col-span-3 min-w-0 md:order-none md:col-span-1">
+                    <div className="text-[14px] leading-[1.45] text-ink">
+                      <span className="text-muted">Visas:</span> {svc.visas}
+                    </div>
+                    <div className="mt-0.5 truncate text-[12.5px] text-muted">{detail}</div>
+                  </div>
+
+                  {/* Status */}
+                  <div
+                    className={`order-3 inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-medium md:order-none ${
+                      connected ? "text-ink" : "text-ask-ink"
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${connected ? "bg-ink" : "bg-ask"}`}
+                      aria-hidden
+                    />
+                    {connected ? "Connected" : "No key"}
+                  </div>
+
+                  {/* Action */}
+                  <div className="order-5 col-span-3 md:order-none md:col-span-1 md:justify-self-end">
+                    <button
+                      type="button"
+                      onClick={() => (open ? closeForm() : openForm(svc.id))}
+                      aria-expanded={open}
+                      aria-controls={`vault-key-form-${svc.id}`}
+                      className={`inline-flex h-9 min-w-[84px] items-center justify-center rounded-[10px] px-3.5 text-[13px] font-medium transition-colors ${
+                        connected
+                          ? "border border-line bg-canvas text-ink hover:bg-surface"
+                          : "bg-ink text-on-ink hover:bg-ink-2"
+                      }`}
+                    >
+                      {connected ? "Rotate" : "Add key"}
+                    </button>
+                  </div>
+                </div>
+
+                {open && (
+                  <form
+                    id={`vault-key-form-${svc.id}`}
+                    onSubmit={handleSave}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") closeForm();
+                    }}
+                    className="border-t border-line bg-surface px-5 py-4 md:pl-[76px]"
+                  >
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label className={`block ${svc.id === "github" ? "" : "sm:col-span-2"}`}>
+                          <span className="mb-1.5 block text-[12.5px] font-medium text-ink">
+                            {connected ? `New ${svc.name} key` : `${svc.name} key`}
+                          </span>
+                          <input
+                            type="password"
+                            autoFocus
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={tokenInput}
+                            onChange={(e) => setTokenInput(e.target.value)}
+                            placeholder={svc.placeholder}
+                            className={inputClass}
+                          />
+                        </label>
+                        {svc.id === "github" && (
+                          <label className="block">
+                            <span className="mb-1.5 block text-[12.5px] font-medium text-ink">
+                              Default repository
+                            </span>
+                            <input
+                              type="text"
+                              autoComplete="off"
+                              spellCheck={false}
+                              value={githubRepoInput}
+                              onChange={(e) => {
+                                setRepoDirty(true);
+                                setGithubRepoInput(e.target.value);
+                              }}
+                              placeholder="owner/repo"
+                              className={inputClass}
+                            />
+                          </label>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={!canSave}
+                          className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-ink px-4 text-[13px] font-medium text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-40"
+                        >
+                          {updatingVault && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          <span>Save</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={closeForm}
+                          className="inline-flex h-10 items-center justify-center rounded-[10px] px-3.5 text-[13px] font-medium text-muted transition-colors hover:bg-canvas hover:text-ink"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                    <p className="mt-2.5 text-[12px] text-muted">
+                      The key is stored server-side and never shown again.
+                      {connected ? " Saving replaces the current key." : ""}
+                    </p>
+                  </form>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+
+      {/* More systems: downstream MCP servers behind the vault */}
+      <div>
+        <div>
+          <ConnectedSystems
+            upstreams={upstreams}
+            onUpstreamsChange={(next) => {
+              onUpstreamsChange?.(next);
+              void onRefreshState?.();
+            }}
+          />
+        </div>
+      </div>
 
       {/* Safe Demo Mode Switch */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-[14px] border border-line bg-canvas px-6 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-line pt-6">
         <div>
-          <div className="text-[14.5px] font-medium text-ink">
-            Safe demo mode
-          </div>
+          <div className="text-[14px] font-medium text-ink">Safe demo mode</div>
           <p className="mt-0.5 text-[13px] text-muted">
-            Try every passport flow without calling GitHub or spending real money.
+            Try every passport flow without calling real services or spending real money.
           </p>
         </div>
 

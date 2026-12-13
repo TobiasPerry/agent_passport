@@ -14,7 +14,8 @@ import type {
 import { AgentDetail } from "@/components/agents/AgentDetail";
 import { ApprovalsView } from "@/components/approvals/ApprovalsView";
 import { ConnectFlow } from "@/components/connect/ConnectFlow";
-import { DelegationTree } from "@/components/DelegationTree";
+import { PassportBookletView } from "@/components/passports/PassportBookletView";
+import { PassportsView } from "@/components/passports/PassportsView";
 import { DemoBar } from "@/components/DemoBar";
 import { MobileNav, Sidebar, type ShellSection } from "@/components/shell/Sidebar";
 import { PassportInspectorModal } from "@/components/PassportInspectorModal";
@@ -33,6 +34,7 @@ interface BannerMessage {
 export default function MissionControlPage() {
   const [section, setSection] = useState<ShellSection>("passports");
   const [openAgentId, setOpenAgentId] = useState<string | null>(null);
+  const [openPassportId, setOpenPassportId] = useState<string | null>(null);
   const [developerMode, setDeveloperMode] = useState(true);
 
   useEffect(() => {
@@ -224,7 +226,7 @@ export default function MissionControlPage() {
           payload.update_ceiling
             ? `Saved limits for ${payload.update_ceiling.agent_id}`
             : payload.update_house_rules
-              ? `Saved signed house rules for ${payload.update_house_rules.agent_id}`
+              ? `Saved endorsements for ${payload.update_house_rules.agent_id}`
               : "Vault settings saved"
         );
       } catch (err) {
@@ -337,7 +339,7 @@ export default function MissionControlPage() {
         );
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(data.error || `Freeze failed (HTTP ${res.status})`);
+          throw new Error(data.error || `Revoke failed (HTTP ${res.status})`);
         }
         if (data.state) {
           setState(data.state as SystemStateSnapshot);
@@ -349,14 +351,14 @@ export default function MissionControlPage() {
         showBanner(
           "info",
           rollback
-            ? `Frozen ${count} passport(s) & undid ${rollbackCount} reversible action(s)`
-            : `Frozen: deactivated ${count} passport(s)`,
+            ? `Revoked ${count} passport(s) and undid ${rollbackCount} reversible action(s)`
+            : `Revoked ${count} passport(s)`,
           { label: "View Activity", section: "activity" }
         );
       } catch (err) {
         showBanner(
           "error",
-          err instanceof Error ? err.message : "Failed to freeze passport"
+          err instanceof Error ? err.message : "Could not revoke passport"
         );
       } finally {
         setRevokingId(null);
@@ -441,7 +443,36 @@ export default function MissionControlPage() {
   const navigate = useCallback((next: ShellSection) => {
     setSection(next);
     if (next !== "agent") setOpenAgentId(null);
+    if (next !== "passport") setOpenPassportId(null);
   }, []);
+
+  const openPassport = useCallback((passport: AgentPassport) => {
+    setOpenPassportId(passport.passport_id);
+    setSection("passport");
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  // "Issue passport": the same request an agent makes for a task.
+  const handleIssuePassport = useCallback(
+    async (agentId: string, task: string, ttlSeconds: number) => {
+      try {
+        const res = await fetch("/api/passports/request", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ agent_id: agentId, task, ttl_seconds: ttlSeconds }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Issue failed (HTTP ${res.status})`);
+        await refreshState();
+        showBanner("info", "Passport issued");
+        return true;
+      } catch (err) {
+        showBanner("error", err instanceof Error ? err.message : "Could not issue passport");
+        return false;
+      }
+    },
+    [refreshState, showBanner]
+  );
 
   const openAgent = useCallback((agentId: string) => {
     setOpenAgentId(agentId);
@@ -458,6 +489,10 @@ export default function MissionControlPage() {
 
   const editingAgent: AgentProfile | null = policyModal.agentId
     ? state.agents.find((a) => a.agent_id === policyModal.agentId) ?? null
+    : null;
+
+  const openPassportRecord: AgentPassport | null = openPassportId
+    ? state.passports.find((p) => p.passport_id === openPassportId) ?? null
     : null;
 
   const openAgentProfile: AgentProfile | null = openAgentId
@@ -533,20 +568,36 @@ export default function MissionControlPage() {
         className={`px-4 pt-8 md:ml-64 md:px-12 md:pt-10 lg:px-16 xl:px-20 ${showDemoBar ? "pb-28" : "pb-12"}`}
       >
         <div className="mx-auto w-full max-w-[1180px]">
-          {section === "passports" && (
-            <DelegationTree
-              rootPrincipal={state.root_principal}
-              rootPubkey={state.root_pubkey}
-              agents={state.agents}
+          {(section === "passports" || (section === "passport" && !openPassportRecord)) && (
+            <PassportsView
               passports={state.passports}
+              agents={state.agents}
+              usage={state.passport_usage}
               taintedPassportIds={state.tainted_passport_ids}
               upstreams={state.upstream_mcp_servers ?? []}
-              pendingApprovalsCount={pendingApprovalsCount}
               revokingId={revokingId}
-              onInspect={(passport) => setInspectedPassportId(passport.passport_id)}
+              onOpen={openPassport}
               onRevoke={handleRevoke}
-              onQuickIssueMuse={() => handleRunScenario({ scenario: "1_mint" })}
-              onGoToApprovals={() => navigate("approvals")}
+              onIssue={handleIssuePassport}
+              onConnectAgent={() => navigate("connect")}
+            />
+          )}
+
+          {section === "passport" && openPassportRecord && (
+            <PassportBookletView
+              passport={openPassportRecord}
+              passports={state.passports}
+              agents={state.agents}
+              traces={state.traces}
+              usage={state.passport_usage}
+              upstreams={state.upstream_mcp_servers ?? []}
+              rootPrincipal={state.root_principal}
+              revokingId={revokingId}
+              onClose={() => navigate("passports")}
+              onOpen={openPassport}
+              onRevoke={handleRevoke}
+              onShowProof={(p) => setInspectedPassportId(p.passport_id)}
+              onTravelLog={() => navigate("activity")}
             />
           )}
 

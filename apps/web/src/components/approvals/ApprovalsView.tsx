@@ -125,7 +125,7 @@ export function ApprovalsView({
     <div className="flex flex-col">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex flex-col gap-2">
-          <h1 className="text-[34px] font-semibold leading-[1.1] tracking-[-0.03em] md:text-[40px]">Approvals</h1>
+          <h1 className="text-[34px] font-semibold leading-[1.1] tracking-[-0.03em] md:text-[40px]">Checkpoint</h1>
           <p className="text-[16px] leading-6 text-muted">
             {pending.length === 0
               ? "Nothing is waiting on you. When an agent needs a yes, it shows up here."
@@ -335,7 +335,7 @@ function ApprovalDetail({
 
       {trace.semantic?.explanation && (
         <div className="mt-7 flex flex-col gap-2 rounded-[12px] bg-surface px-5 py-[18px]">
-          <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">The Chief&apos;s read</span>
+          <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">Border control&apos;s read</span>
           <span className="text-[16px] leading-6">{trace.semantic.explanation}</span>
         </div>
       )}
@@ -385,7 +385,7 @@ function ApprovalDetail({
           ))}
           {rules.length > 0 && (
             <span className="text-[13px] text-muted">
-              Signed house rules: {rules.map((r) => `“${r}”`).join(", ")}
+              Endorsements: {rules.map((r) => `“${r}”`).join(", ")}
             </span>
           )}
         </div>
@@ -424,7 +424,7 @@ function ApprovalDetail({
               onClick={() => onFreeze(passport.passport_id, true)}
               className="ml-auto text-[14px] font-semibold text-block hover:underline disabled:opacity-60"
             >
-              {freezing ? "Freezing…" : `Freeze & Undo ${agentName}`}
+              {freezing ? "Revoking…" : `Revoke & undo · ${agentName}`}
             </button>
           )}
         </div>
