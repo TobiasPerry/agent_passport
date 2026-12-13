@@ -6,7 +6,7 @@ import { z } from "zod";
 // Zero UI / Next.js dependencies — works headless in any JS/TS runtime.
 // ============================================================================
 
-export const ProviderSchema = z.enum(["github", "pagos"]);
+export const ProviderSchema = z.enum(["github", "pagos", "mcp"]);
 export type Provider = z.infer<typeof ProviderSchema>;
 
 export const VerdictSchema = z.enum(["ALLOW", "ESCALATE", "DENY"]);
@@ -397,6 +397,32 @@ export const VaultSummarySchema = z.object({
 });
 export type VaultSummary = z.infer<typeof VaultSummarySchema>;
 
+export const UpstreamMcpToolSchema = z.object({
+  name: z.string().min(1),
+  namespaced_name: z.string().min(1), // e.g. "linear__create_issue"
+  action: z.string().min(1), // e.g. "mcp:linear:create_issue"
+  description: z.string().default(""),
+  inputSchema: z.record(z.unknown()).default({ type: "object", properties: {} }),
+});
+export type UpstreamMcpTool = z.infer<typeof UpstreamMcpToolSchema>;
+
+export const UpstreamMcpServerSummarySchema = z.object({
+  upstream_id: z.string().min(1),
+  display_name: z.string().min(1),
+  url: z.string().url(),
+  domain: z.string().min(1),
+  has_auth_header: z.boolean(),
+  auth_header_masked: z.string(),
+  allowed_tools: z.array(z.string()), // ["*"] or explicit tool names
+  blocked_tools: z.array(z.string()),
+  discovered_tools: z.array(UpstreamMcpToolSchema),
+  last_synced_at: z.number().optional(),
+  enabled: z.boolean(),
+});
+export type UpstreamMcpServerSummary = z.infer<
+  typeof UpstreamMcpServerSummarySchema
+>;
+
 export const SystemStateSnapshotSchema = z.object({
   root_principal: z.string(),
   root_pubkey: z.string(),
@@ -408,6 +434,7 @@ export const SystemStateSnapshotSchema = z.object({
   roles: z.array(AgentRoleSchema).optional(),
   humans: z.array(HumanPrincipalSchema).optional(),
   connected_cimd_clients: z.array(ConnectedCimdClientSchema).optional(),
+  upstream_mcp_servers: z.array(UpstreamMcpServerSummarySchema).optional(),
 });
 export type SystemStateSnapshot = z.infer<typeof SystemStateSnapshotSchema>;
 
@@ -533,3 +560,108 @@ export const AssignAgentRolesInputSchema = z.object({
   ceiling_override: CapabilityScopeSchema.partial().nullable().optional(),
 });
 export type AssignAgentRolesInput = z.infer<typeof AssignAgentRolesInputSchema>;
+
+// ============================================================================
+// UNIVERSAL DOWNSTREAM MCP VAULT & .PASSPORT POLICY-AS-CODE SCHEMAS
+// ============================================================================
+
+export const RegisterUpstreamMcpInputSchema = z.object({
+  upstream_id: z
+    .string()
+    .min(1)
+    .max(48)
+    .regex(
+      /^[a-z0-9][a-z0-9_-]*$/,
+      "upstream_id must be lowercase alphanumeric/hyphen/underscore"
+    ),
+  display_name: z.string().min(1).max(120),
+  url: z.string().url(),
+  /** Server-only secret header value (e.g. 'Bearer sk_...'). NEVER returned in responses. */
+  auth_header: z.string().optional(),
+  /** Optional custom header name (default: 'Authorization'). */
+  auth_header_name: z.string().min(1).max(64).default("Authorization"),
+  /** Optional env var name holding the secret (used by zero-secret .passport manifests). */
+  secret_env: z.string().min(1).max(64).optional(),
+  allowed_tools: z.array(z.string().min(1)).default(["*"]),
+  blocked_tools: z.array(z.string().min(1)).default([]),
+  enabled: z.boolean().default(true),
+  /** Automatically call upstream tools/list on registration (default: true). */
+  discover_tools: z.boolean().default(true),
+});
+export type RegisterUpstreamMcpInput = z.infer<
+  typeof RegisterUpstreamMcpInputSchema
+>;
+
+export const PassportManifestUpstreamSchema = z.object({
+  display_name: z.string().min(1).max(120),
+  url: z.string().url(),
+  auth_header_name: z.string().min(1).max(64).default("Authorization"),
+  /** Env var name containing the server-only secret — NEVER put raw secrets in .passport! */
+  secret_env: z.string().min(1).max(64).optional(),
+  allowed_tools: z.array(z.string().min(1)).default(["*"]),
+  blocked_tools: z.array(z.string().min(1)).default([]),
+  enabled: z.boolean().default(true),
+});
+export type PassportManifestUpstream = z.infer<
+  typeof PassportManifestUpstreamSchema
+>;
+
+export const PassportManifestRoleSchema = z.object({
+  display_name: z.string().min(1).max(120),
+  description: z.string().min(1).max(500).default("Policy-as-code role"),
+  autonomy_level: AutonomyLevelSchema.default("L2_ASSISTED"),
+  mode: RoleModeSchema.default("grant"),
+  allowed_child_roles: z.array(z.string()).default([]),
+  max_delegation_depth: z.number().int().min(0).default(0),
+  max_ttl_seconds: z.number().int().positive().max(86400).default(1800),
+  semantic_risk_threshold: z.number().int().min(0).max(100).default(55),
+  scope: CapabilityScopeSchema,
+});
+export type PassportManifestRole = z.infer<typeof PassportManifestRoleSchema>;
+
+export const PassportManifestAgentSchema = z.object({
+  display_name: z.string().min(1).max(120).optional(),
+  role: z.string().min(1).optional(),
+  roles: z.array(z.string().min(1)).optional(),
+  cimd_client_id: z.string().url().optional(),
+});
+export type PassportManifestAgent = z.infer<typeof PassportManifestAgentSchema>;
+
+export const PassportManifestSchema = z.object({
+  version: z.literal(1),
+  authority: z.string().url().optional(),
+  roles: z.record(z.string().min(1), PassportManifestRoleSchema).default({}),
+  agents: z.record(z.string().min(1), PassportManifestAgentSchema).default({}),
+  upstreams: z
+    .record(z.string().min(1), PassportManifestUpstreamSchema)
+    .default({}),
+});
+export type PassportManifest = z.infer<typeof PassportManifestSchema>;
+
+export const PassportManifestDiffItemSchema = z.object({
+  kind: z.enum(["role", "agent", "upstream"]),
+  id: z.string(),
+  change: z.enum(["create", "update", "unchanged"]),
+  risk: z.enum(["low", "medium", "high"]),
+  summary: z.string(),
+});
+export type PassportManifestDiffItem = z.infer<
+  typeof PassportManifestDiffItemSchema
+>;
+
+export const PassportManifestDiffSchema = z.object({
+  has_high_risk_changes: z.boolean(),
+  warnings: z.array(z.string()),
+  items: z.array(PassportManifestDiffItemSchema),
+});
+export type PassportManifestDiff = z.infer<typeof PassportManifestDiffSchema>;
+
+export const SignedPassportArtifactSchema = z.object({
+  format: z.literal("agent-passport/v1"),
+  root_pubkey: z.string().min(1),
+  exported_at: z.number(),
+  passport: AgentPassportSchema,
+});
+export type SignedPassportArtifact = z.infer<
+  typeof SignedPassportArtifactSchema
+>;

@@ -72,6 +72,21 @@ function isMutatingAction(action: string): boolean {
   return !READ_ONLY_ACTIONS.has(action);
 }
 
+function isActionAllowed(
+  action: string,
+  allowedActions: readonly string[]
+): boolean {
+  if (allowedActions.includes(action)) return true;
+  if (action.startsWith("mcp:")) {
+    if (allowedActions.includes("mcp:*")) return true;
+    const parts = action.split(":");
+    if (parts.length >= 3 && allowedActions.includes(`mcp:${parts[1]}:*`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Checks whether `nowMs` (default `Date.now()`) falls inside `validHours` UTC.
  * Supports daytime windows (e.g. 9..17) and overnight wrap-around (e.g. 22..6).
@@ -347,7 +362,7 @@ export function evaluateDeterministicPolicy(
             `Provider '${req.provider}' is no longer permitted by agent '${agent.agent_id}' live roles [${liveEffective.active_roles.join(", ") || "none"}]`
           );
         }
-        if (!liveScope.actions.includes(req.action)) {
+        if (!isActionAllowed(req.action, liveScope.actions)) {
           denyReasons.push(
             `Action '${req.action}' is no longer permitted by agent '${agent.agent_id}' live roles [${liveEffective.active_roles.join(", ") || "none"}]`
           );
@@ -440,7 +455,7 @@ export function evaluateDeterministicPolicy(
       `Provider '${req.provider}' not authorized in passport '${req.passport.passport_id}'`
     );
   }
-  if (!leafScope.actions.includes(req.action)) {
+  if (!isActionAllowed(req.action, leafScope.actions)) {
     denyReasons.push(
       `Action '${req.action}' not authorized in passport '${req.passport.passport_id}'`
     );

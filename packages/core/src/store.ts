@@ -18,6 +18,8 @@ import type {
   SystemStateSnapshot,
   TraceEvent,
   UpdateCustomRoleInput,
+  UpstreamMcpServerSummary,
+  UpstreamMcpTool,
   VaultUpdateInput,
 } from "@agent-passport/contracts";
 import { generateAgentKeypair } from "./crypto/passport";
@@ -100,12 +102,29 @@ const DEFAULT_MAX_CLOCK_SKEW_MS = 60_000;
 const DEFAULT_STRIKE_THRESHOLD = 3;
 const DEFAULT_STRIKE_WINDOW_MS = 60_000;
 
+export interface StoredUpstreamMcpServer {
+  upstream_id: string;
+  display_name: string;
+  url: string;
+  domain: string;
+  auth_header_name: string;
+  /** Server-only secret header value. NEVER exposed in snapshots or responses. */
+  auth_header: string;
+  secret_env?: string;
+  allowed_tools: string[];
+  blocked_tools: string[];
+  discovered_tools: UpstreamMcpTool[];
+  last_synced_at?: number;
+  enabled: boolean;
+}
+
 interface InternalStore {
   root: { principal: string; pubkey: string; privkey: string };
   roles: Map<string, AgentRole>;
   humans: Map<string, HumanPrincipal>;
   agents: Map<string, StoredAgent>;
   connectedCimdClients: Map<string, ConnectedCimdClient>;
+  upstreamMcpServers: Map<string, StoredUpstreamMcpServer>;
   oauth: OAuthRuntimeStore;
   passports: Map<string, AgentPassport>;
   statusReasons: Map<string, string>;
@@ -620,6 +639,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
     humans,
     agents,
     connectedCimdClients: new Map(),
+    upstreamMcpServers: new Map(),
     oauth: createEmptyOAuthStore(),
     passports: new Map(),
     statusReasons: new Map(),
@@ -648,6 +668,7 @@ function getStore(): InternalStore {
   if (!s.roles) s.roles = createDefaultRoles(s.vault.github_default_repo);
   if (!s.humans) s.humans = createDefaultHumans();
   if (!s.connectedCimdClients) s.connectedCimdClients = new Map();
+  if (!s.upstreamMcpServers) s.upstreamMcpServers = new Map();
   if (!s.oauth) s.oauth = createEmptyOAuthStore();
   if (!s.statusReasons) s.statusReasons = new Map();
   if (!s.passportUsage) s.passportUsage = new Map();
@@ -832,7 +853,73 @@ export function getStateSnapshot(): SystemStateSnapshot {
     roles: Array.from(s.roles.values()),
     humans: Array.from(s.humans.values()),
     connected_cimd_clients: Array.from(s.connectedCimdClients.values()),
+    upstream_mcp_servers: Array.from(s.upstreamMcpServers.values()).map(
+      toUpstreamMcpSummary
+    ),
   };
+}
+
+export function toUpstreamMcpSummary(
+  server: StoredUpstreamMcpServer
+): UpstreamMcpServerSummary {
+  const effectiveSecret =
+    server.auth_header ||
+    (server.secret_env ? process.env[server.secret_env] ?? "" : "");
+  return {
+    upstream_id: server.upstream_id,
+    display_name: server.display_name,
+    url: server.url,
+    domain: server.domain,
+    has_auth_header: Boolean(effectiveSecret),
+    auth_header_masked: effectiveSecret
+      ? maskToken(effectiveSecret)
+      : server.secret_env
+        ? `ENV:${server.secret_env} (unset)`
+        : "NONE",
+    allowed_tools: [...server.allowed_tools],
+    blocked_tools: [...server.blocked_tools],
+    discovered_tools: server.discovered_tools.map((t) => ({ ...t })),
+    last_synced_at: server.last_synced_at,
+    enabled: server.enabled,
+  };
+}
+
+export function listUpstreamMcpServers(): UpstreamMcpServerSummary[] {
+  return Array.from(getStore().upstreamMcpServers.values()).map(
+    toUpstreamMcpSummary
+  );
+}
+
+export function getStoredUpstreamMcpServer(
+  upstreamId: string
+): StoredUpstreamMcpServer | undefined {
+  return getStore().upstreamMcpServers.get(upstreamId);
+}
+
+export function upsertUpstreamMcpServer(
+  server: StoredUpstreamMcpServer
+): UpstreamMcpServerSummary {
+  getStore().upstreamMcpServers.set(server.upstream_id, server);
+  return toUpstreamMcpSummary(server);
+}
+
+export function deleteUpstreamMcpServer(upstreamId: string): boolean {
+  return getStore().upstreamMcpServers.delete(upstreamId);
+}
+
+export function listAllUpstreamSecrets(): string[] {
+  const secrets: string[] = [];
+  for (const s of getStore().upstreamMcpServers.values()) {
+    const val =
+      s.auth_header || (s.secret_env ? process.env[s.secret_env] ?? "" : "");
+    if (val) {
+      secrets.push(val);
+      // Also guard bare token if stored as "Bearer <token>"
+      const bearer = /^Bearer\s+(.+)$/i.exec(val.trim());
+      if (bearer?.[1]) secrets.push(bearer[1].trim());
+    }
+  }
+  return secrets;
 }
 
 function syncAgentFromRoles(agent: StoredAgent, roles: ReadonlyMap<string, AgentRole>): void {

@@ -1,0 +1,39 @@
+# agent.passport — Zero-secret Policy-as-Code manifest (safe to commit to Git)
+# Review permission & spend changes in Pull Requests; raw secrets live ONLY in the Vault.
+version: 1
+authority: http://localhost:3000
+
+roles:
+  ci_triage_bot:
+    display_name: CI Triage Bot
+    description: Reads repository state, creates bug issues, and can inspect Linear tickets ($0 spend).
+    autonomy: L3_AUTONOMOUS
+    can_delegate: [observer]
+    max_delegation_depth: 1
+    max_ttl: 15m
+    semantic_risk_threshold: 50
+    scope:
+      providers: [github, mcp]
+      actions: [github:read_repo, github:create_issue, mcp:linear:*]
+      resources: [TobiasPerry/agent_passport, linear]
+      max_spend: $0
+      max_calls: 10
+
+  cloud_ops_buyer:
+    display_name: Cloud Ops Buyer
+    description: Covers burst CI compute up to $150 with human approval above $75.
+    autonomy: L3_AUTONOMOUS
+    can_delegate: []
+    max_delegation_depth: 0
+    max_ttl: 30m
+    semantic_risk_threshold: 45
+    scope:
+      providers: [pagos]
+      actions: [pagos:pay]
+      resources: [vercel.com]
+      max_spend: $150
+      human_approval_above: $75
+
+agents:
+  duet:
+    role: ci_triage_bot

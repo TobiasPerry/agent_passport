@@ -24,6 +24,7 @@ import {
   getStoredAgent,
   getVaultSecrets,
   isChainActive,
+  listAllUpstreamSecrets,
   recordActionJournal,
   recordPassportUsage,
   savePassport,
@@ -34,6 +35,11 @@ import {
 } from "../store";
 import { executeVaultAction } from "../vault/connectors";
 import { scanOutboundParams } from "../vault/dlp";
+import {
+  executeUpstreamMcpTool,
+  listPermittedUpstreamToolsForPassport,
+  parseUpstreamToolName,
+} from "../vault/mcp-upstream";
 import {
   extractEd25519PubkeyFromJwks,
   resolveCimdDocument,
@@ -174,7 +180,10 @@ export function clampOAuthScopeToRole(
     .filter(Boolean);
 
   const actionTokens = tokens.filter(
-    (t) => t.startsWith("github:") || t.startsWith("pagos:")
+    (t) =>
+      t.startsWith("github:") ||
+      t.startsWith("pagos:") ||
+      t.startsWith("mcp:")
   );
 
   let candidateActions =
@@ -187,6 +196,7 @@ export function clampOAuthScopeToRole(
   for (const a of candidateActions) {
     if (a.startsWith("github:")) derivedProviders.add("github");
     if (a.startsWith("pagos:")) derivedProviders.add("pagos");
+    if (a.startsWith("mcp:")) derivedProviders.add("mcp");
   }
 
   const proposed: CapabilityScope = {
@@ -686,7 +696,7 @@ export function listMcpToolsForPassport(
       ? intersectScope(passport.scope, liveEffective.ceiling_scope)
       : passport.scope;
 
-  return ALL_MCP_TOOLS.filter(
+  const builtIn = ALL_MCP_TOOLS.filter(
     (t) =>
       effectiveScope.providers.includes(t.provider) &&
       effectiveScope.actions.includes(t.action)
@@ -695,6 +705,13 @@ export function listMcpToolsForPassport(
     description,
     inputSchema,
   }));
+
+  const upstream = listPermittedUpstreamToolsForPassport({
+    ...passport,
+    scope: effectiveScope,
+  });
+
+  return [...builtIn, ...upstream];
 }
 
 /**
@@ -720,6 +737,7 @@ export async function executeMcpToolCall(input: {
   let resource: string;
   let amountCents: number | undefined;
   let params: Record<string, unknown> = { ...args };
+  let upstreamCall: { upstreamId: string; toolName: string } | undefined;
 
   switch (toolName) {
     case "github_list_repos":
@@ -765,6 +783,18 @@ export async function executeMcpToolCall(input: {
         typeof args.amount_cents === "number" ? args.amount_cents : undefined;
       break;
     default: {
+      const parsedUpstream = parseUpstreamToolName(toolName);
+      if (parsedUpstream) {
+        provider = "mcp";
+        action = parsedUpstream.action;
+        resource = parsedUpstream.upstreamId;
+        upstreamCall = {
+          upstreamId: parsedUpstream.upstreamId,
+          toolName: parsedUpstream.toolName,
+        };
+        break;
+      }
+
       const trace: TraceEvent = {
         trace_id: `tr_${crypto.randomBytes(6).toString("hex")}`,
         timestamp: Date.now(),
@@ -826,9 +856,12 @@ export async function executeMcpToolCall(input: {
     skipRequestSignature: !canSignWithStoredKey,
   });
 
-  // Outbound DLP scan before touching Vault
+  // Outbound DLP scan before touching Vault (guards GitHub + all upstream MCP secrets!)
   if (policy.verdict !== "DENY") {
-    const dlp = scanOutboundParams(params, [secrets.github_token]);
+    const dlp = scanOutboundParams(params, [
+      secrets.github_token,
+      ...listAllUpstreamSecrets(),
+    ]);
     if (!dlp.ok) {
       policy = {
         ...policy,
@@ -898,15 +931,22 @@ export async function executeMcpToolCall(input: {
     };
   }
 
-  // ALLOW -> Execute via central Access Keys Vault
-  const execution = await executeVaultAction({
-    provider,
-    action,
-    resource,
-    amount_cents: amountCents,
-    params,
-    dry_run: policy.dry_run,
-  });
+  // ALLOW -> Execute via central Access Keys Vault (built-in or Universal Downstream MCP)
+  const execution = upstreamCall
+    ? await executeUpstreamMcpTool({
+        upstreamId: upstreamCall.upstreamId,
+        toolName: upstreamCall.toolName,
+        args: params,
+        dryRun: policy.dry_run,
+      })
+    : await executeVaultAction({
+        provider,
+        action,
+        resource,
+        amount_cents: amountCents,
+        params,
+        dry_run: policy.dry_run,
+      });
 
   if (execution.ok) {
     recordPassportUsage(passport, amountCents ?? 0);
