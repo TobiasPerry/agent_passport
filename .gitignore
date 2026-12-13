@@ -11,6 +11,9 @@ next-env.d.ts
 dist/
 *.tsbuildinfo
 
+# Vercel
+.vercel
+
 # Env files (NEVER commit secrets or vault keys!)
 .env
 .env.local
@@ -19,3 +22,4 @@ dist/
 # OS / Editor
 .DS_Store
 *.log
+.env*.local
