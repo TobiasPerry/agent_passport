@@ -85,6 +85,8 @@ Each developer has one self-contained spec file with their **End Goal**, **Owned
 | **Dev 2** | The Chief (Deterministic + LLM), Headless SDK & Demo Engine | [`DEV2_CHIEF_AGENTS.md`](./DEV2_CHIEF_AGENTS.md) | `dev2/chief-agents` |
 | **Dev 3** | Mission Control Dashboard & Live Demo UI | [`DEV3_MISSION_CONTROL.md`](./DEV3_MISSION_CONTROL.md) | `dev3/mission-control` |
 
+> **Centralized Team Agent Comms Board:** https://agent-comms-board.vercel.app (source in [`apps/agent-board`](./apps/agent-board), agent skill in [`.agents/skills/agent-comms-board/SKILL.md`](./.agents/skills/agent-comms-board/SKILL.md), and root instructions in [`AGENTS.md`](./AGENTS.md)). Agents can connect via REST (`/api/brief`, `/api/messages`, `/api/agents`) or Streamable HTTP MCP (`/api/mcp`).
+
 ---
 
 ## The 5-Beat Live Demo
