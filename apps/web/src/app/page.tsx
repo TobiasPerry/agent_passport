@@ -21,19 +21,7 @@ import { PassportInspectorModal } from "@/components/PassportInspectorModal";
 import { PolicyEditorModal } from "@/components/PolicyEditorModal";
 import { TraceWaterfall } from "@/components/TraceWaterfall";
 import { AgentsView, VaultView } from "@/components/VaultAgentsPanel";
-import {
-  MOCK_SYSTEM_STATE,
-  createEmptyMockState,
-  simulateMockApproval,
-  simulateMockDemoScenario,
-  simulateMockRevoke,
-  simulateMockVaultUpdate,
-} from "@/lib/mockState";
-
-// OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
-// Flip to `true` for 100% offline/local mock preview without backend routes.
-// Keep `false` to hydrate live from GET /api/state (1500ms polling).
-const USE_MOCK_STATE = false;
+import { createEmptyMockState } from "@/lib/mockState";
 
 interface BannerMessage {
   kind: "error" | "info";
@@ -47,7 +35,6 @@ export default function MissionControlPage() {
   const [openAgentId, setOpenAgentId] = useState<string | null>(null);
   const [developerMode, setDeveloperMode] = useState(true);
 
-  // Developer mode (demo strip, test check-ins) is remembered per browser.
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem("agent-passport:developer-mode");
@@ -56,6 +43,7 @@ export default function MissionControlPage() {
       /* storage unavailable */
     }
   }, []);
+
   const toggleDeveloperMode = useCallback(() => {
     setDeveloperMode((prev) => {
       const next = !prev;
@@ -67,9 +55,8 @@ export default function MissionControlPage() {
       return next;
     });
   }, []);
-  const [state, setState] = useState<SystemStateSnapshot>(() =>
-    USE_MOCK_STATE ? MOCK_SYSTEM_STATE : createEmptyMockState()
-  );
+
+  const [state, setState] = useState<SystemStateSnapshot>(() => createEmptyMockState());
   const [activeScenario, setActiveScenario] = useState<DemoScenario | null>(null);
   const [runningScenario, setRunningScenario] = useState<DemoScenario | null>(null);
   const [resetting, setResetting] = useState(false);
@@ -77,9 +64,7 @@ export default function MissionControlPage() {
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [resolvingTraceId, setResolvingTraceId] = useState<string | null>(null);
 
-  const [inspectedPassportId, setInspectedPassportId] = useState<string | null>(
-    null
-  );
+  const [inspectedPassportId, setInspectedPassportId] = useState<string | null>(null);
   const [policyModal, setPolicyModal] = useState<{
     mode: "agent" | "full" | null;
     agentId: string | null;
@@ -109,18 +94,22 @@ export default function MissionControlPage() {
     return () => clearTimeout(timeout);
   }, [banner]);
 
+  const refreshState = useCallback(async () => {
+    const res = await fetch("/api/state", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const snapshot = (await res.json()) as SystemStateSnapshot;
+    setState(snapshot);
+  }, []);
+
   // Live 1500ms polling against GET /api/state
   useEffect(() => {
-    if (USE_MOCK_STATE) return;
     let mounted = true;
     let consecutiveFailures = 0;
 
     const loadState = async () => {
       try {
         const res = await fetch("/api/state", { cache: "no-store" });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const snapshot = (await res.json()) as SystemStateSnapshot;
         if (mounted) {
           consecutiveFailures = 0;
@@ -137,8 +126,8 @@ export default function MissionControlPage() {
       }
     };
 
-    loadState();
-    const interval = setInterval(loadState, 1500);
+    void loadState();
+    const interval = setInterval(() => void loadState(), 1500);
     return () => {
       mounted = false;
       clearInterval(interval);
@@ -154,21 +143,6 @@ export default function MissionControlPage() {
           input.scenario === "5_kill_switch" ||
           input.scenario === "custom";
 
-        if (USE_MOCK_STATE) {
-          const result = simulateMockDemoScenario(state, input);
-          setState(result.state);
-          setActiveScenario(input.scenario);
-          if (section === "vault" || section === "agents") {
-            setSection(isActivityScenario ? "activity" : "passports");
-          }
-          showBanner("info", result.summary, {
-            label:
-              section === "activity" ? "View Passports" : "View Activity",
-            section: section === "activity" ? "passports" : "activity",
-          });
-          return;
-        }
-
         const res = await fetch("/api/demo/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -182,14 +156,19 @@ export default function MissionControlPage() {
           setState(data.state as SystemStateSnapshot);
         }
         setActiveScenario(input.scenario);
-        if (section === "vault" || section === "agents") {
-          setSection(isActivityScenario ? "activity" : "passports");
+        const nextSection: ShellSection =
+          section === "vault" || section === "agents"
+            ? isActivityScenario
+              ? "activity"
+              : "passports"
+            : section;
+        if (nextSection !== section) {
+          setSection(nextSection);
         }
         if (data.summary) {
           showBanner("info", data.summary, {
-            label:
-              section === "activity" ? "View Passports" : "View Activity",
-            section: section === "activity" ? "passports" : "activity",
+            label: nextSection === "activity" ? "View Passports" : "View Activity",
+            section: nextSection === "activity" ? "passports" : "activity",
           });
         }
       } catch (err) {
@@ -201,24 +180,14 @@ export default function MissionControlPage() {
         setRunningScenario(null);
       }
     },
-    [state, section, showBanner]
+    [section, showBanner]
   );
 
   const handleReset = useCallback(async () => {
     setResetting(true);
     try {
-      if (USE_MOCK_STATE) {
-        setState(createEmptyMockState());
-        setActiveScenario(null);
-        setInspectedPassportId(null);
-        showBanner("info", "All passes cleared");
-        return;
-      }
-
       const res = await fetch("/api/demo/reset", { method: "POST" });
-      if (!res.ok) {
-        throw new Error(`Reset failed (HTTP ${res.status})`);
-      }
+      if (!res.ok) throw new Error(`Reset failed (HTTP ${res.status})`);
       const nextState = (await res.json()) as SystemStateSnapshot;
       setState(nextState);
       setActiveScenario(null);
@@ -238,17 +207,6 @@ export default function MissionControlPage() {
     async (payload: VaultUpdateInput) => {
       setUpdatingVault(true);
       try {
-        if (USE_MOCK_STATE) {
-          setState((prev) => simulateMockVaultUpdate(prev, payload));
-          showBanner(
-            "info",
-            payload.update_ceiling
-              ? `Updated limits for ${payload.update_ceiling.agent_id}`
-              : "Vault settings saved"
-          );
-          return;
-        }
-
         const res = await fetch("/api/vault", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -263,7 +221,9 @@ export default function MissionControlPage() {
           "info",
           payload.update_ceiling
             ? `Saved limits for ${payload.update_ceiling.agent_id}`
-            : "Vault settings saved"
+            : payload.update_house_rules
+              ? `Saved signed house rules for ${payload.update_house_rules.agent_id}`
+              : "Vault settings saved"
         );
       } catch (err) {
         showBanner(
@@ -289,26 +249,88 @@ export default function MissionControlPage() {
     [handleUpdateVault]
   );
 
+  const handleSaveHouseRules = useCallback(
+    async (agentId: string, houseRules: string[]) => {
+      await handleUpdateVault({
+        update_house_rules: {
+          agent_id: agentId,
+          house_rules: houseRules,
+        },
+      });
+    },
+    [handleUpdateVault]
+  );
+
+  const handleToggleGuardrail = useCallback(
+    async (agentId: string, roleId: string, enabled: boolean) => {
+      try {
+        const res = await fetch(`/api/agents/${encodeURIComponent(agentId)}/roles`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(enabled ? { attach: [roleId] } : { detach: [roleId] }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        if (data.state) setState(data.state as SystemStateSnapshot);
+        showBanner(
+          "info",
+          `${enabled ? "Enabled" : "Disabled"} guardrail '${roleId.replace(/^guard_/, "")}' on ${agentId}`
+        );
+      } catch (err) {
+        showBanner(
+          "error",
+          err instanceof Error ? err.message : "Failed to update guardrail"
+        );
+      }
+    },
+    [showBanner]
+  );
+
+  const handleRegisterAgent = useCallback(
+    async (input: {
+      agent_id: string;
+      display_name: string;
+      role_id: string;
+      pubkey?: string;
+    }) => {
+      try {
+        const res = await fetch("/api/agents", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        if (data.state) setState(data.state as SystemStateSnapshot);
+        showBanner("info", `Registered agent '${data.agent.agent_id}'`);
+        return {
+          agent: data.agent as AgentProfile,
+          generated_privkey: data.generated_privkey as string | undefined,
+        };
+      } catch (err) {
+        showBanner(
+          "error",
+          err instanceof Error ? err.message : "Failed to register agent"
+        );
+        return null;
+      }
+    },
+    [showBanner]
+  );
+
   const handleRevoke = useCallback(
-    async (passportId: string) => {
+    async (passportId: string, rollback = false) => {
       setRevokingId(passportId);
       try {
-        if (USE_MOCK_STATE) {
-          const result = simulateMockRevoke(state, passportId);
-          setState(result.state);
-          showBanner("info", result.summary, {
-            label: "View Activity",
-            section: "activity",
-          });
-          return;
-        }
-
         const res = await fetch(
           `/api/passports/${encodeURIComponent(passportId)}/revoke`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ reason: "Manual Kill Switch" }),
+            body: JSON.stringify({
+              reason: rollback ? "Manual Kill Switch + Rollback" : "Manual Kill Switch",
+              rollback,
+            }),
           }
         );
         const data = await res.json();
@@ -319,10 +341,16 @@ export default function MissionControlPage() {
           setState(data.state as SystemStateSnapshot);
         }
         const count = Array.isArray(data.revoked_ids) ? data.revoked_ids.length : 1;
-        showBanner("info", `Frozen: deactivated ${count} passport(s)`, {
-          label: "View Activity",
-          section: "activity",
-        });
+        const rollbackCount = Array.isArray(data.rollback_results)
+          ? data.rollback_results.filter((r: { ok?: boolean }) => r.ok).length
+          : 0;
+        showBanner(
+          "info",
+          rollback
+            ? `Frozen ${count} passport(s) & undid ${rollbackCount} reversible action(s)`
+            : `Frozen: deactivated ${count} passport(s)`,
+          { label: "View Activity", section: "activity" }
+        );
       } catch (err) {
         showBanner(
           "error",
@@ -332,26 +360,26 @@ export default function MissionControlPage() {
         setRevokingId(null);
       }
     },
-    [state, showBanner]
+    [showBanner]
   );
 
   const handleResolveApproval = useCallback(
-    async (traceId: string, decision: "APPROVE" | "REJECT") => {
+    async (
+      traceId: string,
+      decision: "APPROVE" | "REJECT",
+      approverId?: string
+    ) => {
       setResolvingTraceId(traceId);
       try {
-        if (USE_MOCK_STATE) {
-          const result = simulateMockApproval(state, traceId, decision);
-          setState(result.state);
-          showBanner("info", result.summary);
-          return;
-        }
-
         const res = await fetch(
           `/api/approvals/${encodeURIComponent(traceId)}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ decision }),
+            body: JSON.stringify({
+              decision,
+              ...(approverId ? { approver_id: approverId } : {}),
+            }),
           }
         );
         const data = await res.json();
@@ -361,12 +389,19 @@ export default function MissionControlPage() {
         if (data.state) {
           setState(data.state as SystemStateSnapshot);
         }
-        showBanner(
-          "info",
-          decision === "APPROVE"
-            ? "Approved and executed safely via your Vault"
-            : "Request declined"
-        );
+        if (data.trace?.status === "PENDING_APPROVAL") {
+          showBanner(
+            "info",
+            data.trace.deterministic?.reasons?.[0] ?? "Vote recorded — awaiting second approver"
+          );
+        } else {
+          showBanner(
+            "info",
+            decision === "APPROVE"
+              ? "Approved and executed safely via your Vault"
+              : "Request declined"
+          );
+        }
       } catch (err) {
         showBanner(
           "error",
@@ -376,26 +411,15 @@ export default function MissionControlPage() {
         setResolvingTraceId(null);
       }
     },
-    [state, showBanner]
+    [showBanner]
   );
 
-  // An agent "checks in" by requesting its first passport (same call a real agent makes).
   const handleSendTestCheckIn = useCallback(
     async (agentId: string) => {
       try {
-        if (USE_MOCK_STATE) {
-          if (agentId !== "muse") {
-            showBanner("info", "Mock state can only simulate Muse checking in");
-            return;
-          }
-          const result = simulateMockDemoScenario(state, { scenario: "1_mint" });
-          setState(result.state);
-          return;
-        }
         const res = await fetch("/api/passports/request", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          // Smallest real task: read-only repo access, short-lived. A greeting alone grants nothing.
           body: JSON.stringify({
             agent_id: agentId,
             task: "Check in with Agent Passport: read the repository README",
@@ -404,13 +428,12 @@ export default function MissionControlPage() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `Check-in failed (HTTP ${res.status})`);
-        const stateRes = await fetch("/api/state", { cache: "no-store" });
-        if (stateRes.ok) setState((await stateRes.json()) as SystemStateSnapshot);
+        await refreshState();
       } catch (err) {
         showBanner("error", err instanceof Error ? err.message : "Check-in failed");
       }
     },
-    [state, showBanner]
+    [refreshState, showBanner]
   );
 
   const navigate = useCallback((next: ShellSection) => {
@@ -423,20 +446,8 @@ export default function MissionControlPage() {
     setSection("agent");
   }, []);
 
-  const activePassportsCount = state.passports.filter(
-    (p) => p.status === "ACTIVE"
-  ).length;
-  const frozenPassportsCount = state.passports.filter(
-    (p) => p.status === "QUARANTINED" || p.status === "REVOKED"
-  ).length;
-  const pendingApprovalsCount = state.traces.filter(
-    (t) =>
-      t.status === "PENDING_APPROVAL" ||
-      state.pending_approval_trace_ids.includes(t.trace_id)
-  ).length;
-  const blockedTracesCount = state.traces.filter(
-    (t) => t.status === "BLOCKED"
-  ).length;
+  // Single authoritative pending count — clears immediately once resolved!
+  const pendingApprovalsCount = state.pending_approval_trace_ids.length;
 
   const inspectedPassport: AgentPassport | null = inspectedPassportId
     ? state.passports.find((p) => p.passport_id === inspectedPassportId) ?? null
@@ -462,9 +473,13 @@ export default function MissionControlPage() {
         developerMode={developerMode}
         onToggleDeveloperMode={toggleDeveloperMode}
         rootPrincipal={state.root_principal}
-        mockMode={state.vault.mock_mode || USE_MOCK_STATE}
+        mockMode={state.vault.mock_mode}
       />
-      <MobileNav active={section} onNavigate={navigate} pendingApprovals={pendingApprovalsCount} />
+      <MobileNav
+        active={section}
+        onNavigate={navigate}
+        pendingApprovals={pendingApprovalsCount}
+      />
 
       {/* Status toast */}
       {banner && (
@@ -484,7 +499,9 @@ export default function MissionControlPage() {
             ) : (
               <CheckCircle2 className="h-4 w-4 shrink-0" />
             )}
-            <span className="line-clamp-3 leading-[1.4]" title={banner.text}>{banner.text}</span>
+            <span className="line-clamp-3 leading-[1.4]" title={banner.text}>
+              {banner.text}
+            </span>
             {banner.actionLabel && banner.actionSection && (
               <button
                 type="button"
@@ -519,12 +536,13 @@ export default function MissionControlPage() {
               rootPubkey={state.root_pubkey}
               agents={state.agents}
               passports={state.passports}
+              taintedPassportIds={state.tainted_passport_ids}
               pendingApprovalsCount={pendingApprovalsCount}
               revokingId={revokingId}
               onInspect={(passport) => setInspectedPassportId(passport.passport_id)}
               onRevoke={handleRevoke}
               onQuickIssueMuse={() => handleRunScenario({ scenario: "1_mint" })}
-              onGoToActivity={() => navigate("approvals")}
+              onGoToApprovals={() => navigate("approvals")}
             />
           )}
 
@@ -533,7 +551,9 @@ export default function MissionControlPage() {
               traces={state.traces}
               pendingTraceIds={state.pending_approval_trace_ids}
               passports={state.passports}
+              passportUsage={state.passport_usage}
               agents={state.agents}
+              humans={state.humans}
               resolvingTraceId={resolvingTraceId}
               revokingId={revokingId}
               onResolve={handleResolveApproval}
@@ -541,11 +561,14 @@ export default function MissionControlPage() {
             />
           )}
 
-          {section === "agents" && (
+          {(section === "agents" || (section === "agent" && !openAgentProfile)) && (
             <AgentsView
               agents={state.agents}
               passports={state.passports}
-              onEditAgentPolicy={(agent) => setPolicyModal({ mode: "agent", agentId: agent.agent_id })}
+              connectedCimdClients={state.connected_cimd_clients}
+              onEditAgentPolicy={(agent) =>
+                setPolicyModal({ mode: "agent", agentId: agent.agent_id })
+              }
               onViewFullPolicyYaml={() => setPolicyModal({ mode: "full", agentId: null })}
               onOpenConnectModal={() => navigate("connect")}
               onGoToPassports={() => navigate("passports")}
@@ -559,7 +582,10 @@ export default function MissionControlPage() {
               passports={state.passports}
               revokingId={revokingId}
               onBack={() => navigate("agents")}
-              onEditLimits={(agent) => setPolicyModal({ mode: "agent", agentId: agent.agent_id })}
+              onEditLimits={(agent) =>
+                setPolicyModal({ mode: "agent", agentId: agent.agent_id })
+              }
+              onSaveHouseRules={handleSaveHouseRules}
               onFreeze={handleRevoke}
               onInspectPassport={(p) => setInspectedPassportId(p.passport_id)}
             />
@@ -568,9 +594,11 @@ export default function MissionControlPage() {
           {section === "vault" && (
             <VaultView
               vault={state.vault}
+              upstreams={state.upstream_mcp_servers}
               rootPrincipal={state.root_principal}
               updatingVault={updatingVault}
               onUpdateVault={handleUpdateVault}
+              onRefreshState={refreshState}
             />
           )}
 
@@ -586,9 +614,12 @@ export default function MissionControlPage() {
           {section === "connect" && (
             <ConnectFlow
               agents={state.agents}
+              roles={state.roles ?? []}
               passports={state.passports}
               developerMode={developerMode}
               onSaveCeiling={handleSaveCeiling}
+              onSaveHouseRules={handleSaveHouseRules}
+              onRegisterAgent={handleRegisterAgent}
               onSendTestCheckIn={handleSendTestCheckIn}
               onOpenAgent={openAgent}
               onCancel={() => navigate("passports")}
@@ -612,6 +643,8 @@ export default function MissionControlPage() {
       <PassportInspectorModal
         passport={inspectedPassport}
         allPassports={state.passports}
+        passportUsage={state.passport_usage}
+        taintedPassportIds={state.tainted_passport_ids}
         rootPrincipal={state.root_principal}
         rootPubkey={state.root_pubkey}
         onClose={() => setInspectedPassportId(null)}
@@ -624,6 +657,8 @@ export default function MissionControlPage() {
         saving={updatingVault}
         onClose={() => setPolicyModal({ mode: null, agentId: null })}
         onSaveCeiling={handleSaveCeiling}
+        onToggleGuardrail={handleToggleGuardrail}
+        onRefreshState={refreshState}
       />
     </div>
   );

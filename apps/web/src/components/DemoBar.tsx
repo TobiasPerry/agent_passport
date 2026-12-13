@@ -2,15 +2,10 @@
 
 import { useState } from "react";
 import {
-  Activity,
-  BookOpen,
-  Bot,
   ChevronDown,
   ChevronUp,
   FlaskConical,
-  Link2,
   Loader2,
-  Lock,
   RotateCcw,
   Send,
 } from "lucide-react";
@@ -21,151 +16,6 @@ import type {
   DemoScenario,
   Provider,
 } from "@agent-passport/contracts";
-import { ApLogo } from "@/components/ApLogo";
-
-// OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
-
-export type AppSection = "passports" | "agents" | "vault" | "activity";
-
-interface AppHeaderProps {
-  activeSection: AppSection;
-  onSelectSection: (section: AppSection) => void;
-  rootPrincipal: string;
-  mockMode: boolean;
-  useLocalMockState: boolean;
-  activePassportsCount: number;
-  frozenPassportsCount: number;
-  pendingApprovalsCount: number;
-  blockedTracesCount: number;
-  onOpenConnectModal: () => void;
-}
-
-const NAV_ITEMS: {
-  id: AppSection;
-  label: string;
-  icon: typeof BookOpen;
-}[] = [
-  { id: "passports", label: "Passports", icon: BookOpen },
-  { id: "agents", label: "Agents", icon: Bot },
-  { id: "vault", label: "Vault", icon: Lock },
-  { id: "activity", label: "Activity", icon: Activity },
-];
-
-export function AppHeader({
-  activeSection,
-  onSelectSection,
-  rootPrincipal,
-  mockMode,
-  useLocalMockState,
-  activePassportsCount,
-  frozenPassportsCount,
-  pendingApprovalsCount,
-  blockedTracesCount,
-  onOpenConnectModal,
-}: AppHeaderProps) {
-  return (
-    <header className="sticky top-0 z-30 shrink-0 border-b border-line bg-canvas/95 backdrop-blur-md">
-      <div className="mx-auto flex max-w-[1160px] flex-wrap items-center justify-between gap-3 px-4 py-3 md:px-6">
-        {/* Brand */}
-        <button
-          type="button"
-          onClick={() => onSelectSection("passports")}
-          className="flex items-center gap-2.5 text-left"
-        >
-          <div className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-canvas">
-            <ApLogo className="h-5 w-5" tone="mono" />
-          </div>
-          <span className="text-[15px] font-semibold tracking-[-0.02em] text-ink">
-            Agent Passport
-          </span>
-        </button>
-
-        {/* Primary 4-Section Consumer Navigation */}
-        <nav
-          aria-label="Primary navigation"
-          className="order-3 flex w-full items-center justify-center gap-1 rounded-[10px] border border-line bg-surface p-1 md:order-2 md:w-auto"
-        >
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeSection === item.id;
-
-            let badge: React.ReactNode = null;
-            if (item.id === "passports") {
-              if (frozenPassportsCount > 0) {
-                badge = (
-                  <span className="h-1.5 w-1.5 rounded-full bg-block" />
-                );
-              } else if (activePassportsCount > 0) {
-                badge = (
-                  <span className="font-mono text-[10.5px] tabular-nums text-faint">
-                    {activePassportsCount}
-                  </span>
-                );
-              }
-            } else if (item.id === "activity") {
-              if (pendingApprovalsCount > 0) {
-                badge = (
-                  <span className="rounded-full bg-ask px-1.5 font-mono text-[10px] font-semibold tabular-nums text-on-ink">
-                    {pendingApprovalsCount}
-                  </span>
-                );
-              } else if (blockedTracesCount > 0) {
-                badge = (
-                  <span className="h-1.5 w-1.5 rounded-full bg-block" />
-                );
-              }
-            }
-
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectSection(item.id)}
-                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-[7px] px-3.5 py-1.5 text-[13px] font-medium transition-colors md:flex-initial ${
-                  isActive
-                    ? "bg-canvas text-ink shadow-[0_0_0_1px_var(--color-line)]"
-                    : "text-muted hover:text-ink"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{item.label}</span>
-                {badge}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Right Account + Connect */}
-        <div className="order-2 flex items-center gap-2 md:order-3">
-          <button
-            type="button"
-            onClick={() => onSelectSection("vault")}
-            className="hidden items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-[11.5px] text-muted transition-colors hover:bg-surface hover:text-ink sm:inline-flex"
-            title="Open Vault settings"
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                useLocalMockState || mockMode
-                  ? "bg-ask"
-                  : "bg-ink"
-              }`}
-            />
-            <span className="capitalize text-ink">{rootPrincipal}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenConnectModal}
-            className="inline-flex items-center gap-1.5 rounded-[9px] bg-ink px-3 py-1.5 text-[12px] font-medium text-on-ink transition-colors hover:bg-ink-2"
-          >
-            <Link2 className="h-3.5 w-3.5" />
-            <span>Connect</span>
-          </button>
-        </div>
-      </div>
-    </header>
-  );
-}
 
 interface DemoBarProps {
   agents: AgentProfile[];
@@ -348,18 +198,28 @@ export function DemoBar({
                     onChange={(e) => {
                       const next = e.target.value;
                       setAction(next);
-                      setProvider(next.startsWith("pagos:") ? "pagos" : "github");
+                      const nextProvider = next.split(":")[0] || "github";
+                      setProvider(nextProvider);
+                      if (nextProvider === "slack") setResource("slack:#ops");
+                      else if (nextProvider === "linear") setResource("linear:ENG");
+                      else if (nextProvider === "vercel") setResource("vercel:web");
+                      else if (nextProvider === "pagos") setResource("attacker-vendor.xyz");
+                      else setResource("TobiasPerry/agent_passport");
                     }}
                     className={`${FIELD_CLASS} font-mono`}
                   >
                     <option value="pagos:pay">pagos:pay</option>
                     <option value="github:create_issue">github:create_issue</option>
                     <option value="github:read_repo">github:read_repo</option>
-                    <option value="github:delete_repo">github:delete_repo</option>
+                    <option value="github:read_file">github:read_file</option>
+                    <option value="github:delete_repo">github:delete_repo (escalation test)</option>
+                    <option value="slack:post_message">slack:post_message</option>
+                    <option value="linear:create_ticket">linear:create_ticket</option>
+                    <option value="vercel:redeploy">vercel:redeploy</option>
                   </select>
                 </label>
 
-                <label className="flex w-40 flex-col gap-1">
+                <label className="flex w-44 flex-col gap-1">
                   <span className={FIELD_LABEL_CLASS}>Target</span>
                   <input
                     type="text"

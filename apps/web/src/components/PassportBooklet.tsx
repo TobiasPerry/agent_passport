@@ -19,10 +19,11 @@ interface PassportBookletProps {
   issuerName: string;
   rootPrincipal: string;
   isSubPass: boolean;
+  isTainted?: boolean;
   now: number;
   revoking: boolean;
   onInspect: (passport: AgentPassport) => void;
-  onRevoke: (passportId: string) => Promise<void>;
+  onRevoke: (passportId: string, rollback?: boolean) => Promise<void>;
 }
 
 function formatUsd(cents: number): string {
@@ -136,6 +137,7 @@ export function PassportBooklet({
   issuerName,
   rootPrincipal,
   isSubPass,
+  isTainted = false,
   now,
   revoking,
   onInspect,
@@ -569,25 +571,43 @@ export function PassportBooklet({
           </button>
         </div>
 
-        <button
-          type="button"
-          disabled={isFrozenOrRevoked || isExpired || revoking}
-          onClick={() => onRevoke(passport.passport_id)}
-          className="inline-flex items-center gap-1.5 rounded-[9px] border border-block-line bg-canvas px-3 py-1.5 text-[13px] font-medium text-block transition-colors hover:bg-block-soft disabled:cursor-not-allowed disabled:border-line disabled:bg-surface disabled:text-faint"
-        >
-          {revoking ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Snowflake className="h-3.5 w-3.5" />
+        <div className="flex flex-wrap items-center gap-2">
+          {isTainted && isActive && (
+            <span className="rounded-full bg-ask-soft px-2.5 py-1 text-[11.5px] font-medium text-ask-ink">
+              Tainted read tracked
+            </span>
           )}
-          <span>
-            {isQuarantined
-              ? "Auto-frozen"
-              : isRevoked
-                ? "Frozen"
-                : "Freeze passport"}
-          </span>
-        </button>
+          <button
+            type="button"
+            disabled={isFrozenOrRevoked || isExpired || revoking}
+            onClick={() => onRevoke(passport.passport_id, false)}
+            className="inline-flex items-center gap-1.5 rounded-[9px] border border-block-line bg-canvas px-3 py-1.5 text-[13px] font-medium text-block transition-colors hover:bg-block-soft disabled:cursor-not-allowed disabled:border-line disabled:bg-surface disabled:text-faint"
+          >
+            {revoking ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Snowflake className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {isQuarantined
+                ? "Auto-frozen"
+                : isRevoked
+                  ? "Frozen"
+                  : "Freeze"}
+            </span>
+          </button>
+          {isActive && (
+            <button
+              type="button"
+              disabled={revoking}
+              onClick={() => onRevoke(passport.passport_id, true)}
+              className="inline-flex items-center gap-1.5 rounded-[9px] bg-block px-3 py-1.5 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              title="Revoke passport subtree AND refund/close reversible actions"
+            >
+              <span>Freeze &amp; Undo</span>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

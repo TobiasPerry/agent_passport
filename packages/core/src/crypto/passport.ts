@@ -246,6 +246,20 @@ export function verifyPassportChain(
           );
         }
       }
+
+      // 2e. Monotonic house_rules inheritance: child cannot drop parent's signed house rules
+      if (parent.house_rules && parent.house_rules.length > 0) {
+        const childRules = new Set(
+          (current.house_rules ?? []).map((r) => r.trim().toLowerCase())
+        );
+        for (const rule of parent.house_rules) {
+          if (!childRules.has(rule.trim().toLowerCase())) {
+            reasons.push(
+              `Passport '${current.passport_id}' drops parent house rule '${rule}'`
+            );
+          }
+        }
+      }
     } else {
       // Root hop: cannot claim a parent_passport_id without embedding parent_passport
       if (current.parent_passport_id) {

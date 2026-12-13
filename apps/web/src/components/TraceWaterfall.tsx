@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { TraceEvent } from "@agent-passport/contracts";
 import { AgentAvatar } from "@/components/AgentAvatar";
+import { getAgentMeta } from "@/lib/agentMeta";
 
 // OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
 
@@ -49,11 +50,8 @@ function formatUsd(cents: number): string {
 }
 
 function friendlyAgentName(id: string): string {
-  if (id === "muse") return "Muse";
-  if (id === "grok") return "Grok";
-  if (id === "duet") return "Duet";
   if (id === "github-worker-b") return "GitHub Helper";
-  return id;
+  return getAgentMeta(id).name;
 }
 
 function humanHeadline(trace: TraceEvent): string {
@@ -66,6 +64,12 @@ function humanHeadline(trace: TraceEvent): string {
   }
   if (trace.event_type === "REVOKE") {
     return `${agent} passport frozen`;
+  }
+  if (trace.event_type === "AUTH_DENIED") {
+    return `Authorization denied for ${agent}`;
+  }
+  if (trace.event_type === "ROLE_CHANGE") {
+    return `Policy updated for ${agent}`;
   }
   if (trace.event_type === "MINT") {
     return trace.status === "BLOCKED"
@@ -80,7 +84,9 @@ function humanHeadline(trace: TraceEvent): string {
   if (trace.event_type === "APPROVE") {
     return trace.status === "APPROVED"
       ? `You approved ${agent}’s request`
-      : `You declined ${agent}’s request`;
+      : trace.status === "PENDING_APPROVAL"
+        ? `Partial quorum vote for ${agent}`
+        : `You declined ${agent}’s request`;
   }
 
   if (trace.status === "PENDING_APPROVAL") {
@@ -130,15 +136,13 @@ export function TraceWaterfall({
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
   const pendingSet = new Set(pendingApprovalTraceIds);
-  const pendingCount = traces.filter(
-    (t) => t.status === "PENDING_APPROVAL" || pendingSet.has(t.trace_id)
-  ).length;
+  const pendingCount = traces.filter((t) => pendingSet.has(t.trace_id)).length;
   const blockedCount = traces.filter((t) => t.status === "BLOCKED").length;
 
   const filtered = traces.filter((t) => {
     if (filter === "blocked") return t.status === "BLOCKED";
     if (filter === "pending") {
-      return t.status === "PENDING_APPROVAL" || pendingSet.has(t.trace_id);
+      return pendingSet.has(t.trace_id);
     }
     return true;
   });
@@ -215,7 +219,7 @@ export function TraceWaterfall({
             const isInjection = trace.semantic?.injection_detected === true;
             const isZeroLlmBlock =
               trace.deterministic.verdict === "DENY" && !trace.semantic;
-            const isPending = trace.status === "PENDING_APPROVAL";
+            const isPending = pendingSet.has(trace.trace_id);
             const isResolving = resolvingTraceId === trace.trace_id;
             const isExpanded = Boolean(expandedIds[trace.trace_id]);
             const isRevoke = trace.event_type === "REVOKE";

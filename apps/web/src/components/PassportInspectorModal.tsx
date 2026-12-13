@@ -1,22 +1,23 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Check,
   ChevronRight,
   Copy,
+  Download,
   FileKey2,
   ShieldAlert,
   ShieldCheck,
   X,
 } from "lucide-react";
-import type { AgentPassport } from "@agent-passport/contracts";
-
-// OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
+import type { AgentPassport, PassportUsage } from "@agent-passport/contracts";
 
 interface PassportInspectorModalProps {
   passport: AgentPassport | null;
   allPassports: AgentPassport[];
+  passportUsage?: Record<string, PassportUsage>;
+  taintedPassportIds?: string[];
   rootPrincipal: string;
   rootPubkey: string;
   onClose: () => void;
@@ -64,12 +65,19 @@ function formatUsd(cents: number): string {
 export function PassportInspectorModal({
   passport,
   allPassports,
+  passportUsage = {},
+  taintedPassportIds = [],
   rootPrincipal,
   rootPubkey,
   onClose,
 }: PassportInspectorModalProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Reset hop selection whenever a different passport is inspected
+  useEffect(() => {
+    setSelectedId(passport?.passport_id ?? null);
+  }, [passport?.passport_id]);
 
   const chain = useMemo(() => {
     if (!passport) return [];
@@ -80,6 +88,29 @@ export function PassportInspectorModal({
 
   const activeHop =
     chain.find((p) => p.passport_id === selectedId) ?? passport;
+  const activeUsage = passportUsage[activeHop.passport_id];
+  const isTainted = taintedPassportIds.includes(activeHop.passport_id);
+
+  const handleDownloadArtifact = async () => {
+    try {
+      const res = await fetch(
+        `/api/policy/verify-artifact?passport_id=${encodeURIComponent(activeHop.passport_id)}`
+      );
+      if (!res.ok) return;
+      const json = await res.text();
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${activeHop.passport_id}.passport.signed.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore download failures
+    }
+  };
   const activeDepth = Math.max(
     1,
     chain.findIndex((p) => p.passport_id === activeHop.passport_id) + 1
@@ -189,6 +220,30 @@ export function PassportInspectorModal({
             <p className="mt-1.5 text-[14px] leading-[1.5] text-ink">
               &ldquo;{activeHop.mandate_intent}&rdquo;
             </p>
+            {activeHop.house_rules && activeHop.house_rules.length > 0 && (
+              <div className="mt-3 border-t border-line pt-2.5">
+                <div className={label}>Signed house rules</div>
+                <ul className="mt-1 space-y-1 text-[13px] text-ink">
+                  {activeHop.house_rules.map((r, i) => (
+                    <li key={i}>• {r}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {(activeUsage || isTainted) && (
+              <div className="mt-3 flex flex-wrap gap-2 border-t border-line pt-2.5 font-mono text-[11.5px] text-muted">
+                {activeUsage && (
+                  <span>
+                    Usage: {activeUsage.calls} call(s) · {formatUsd(activeUsage.spent_cents)} spent
+                  </span>
+                )}
+                {isTainted && (
+                  <span className="rounded-full bg-ask-soft px-2 py-0.5 text-ask-ink">
+                    Proxy taint active
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Cryptographic Coordinates */}
@@ -261,23 +316,33 @@ export function PassportInspectorModal({
               <span className="text-[13px] font-medium text-ink">
                 Full signed passport (JSON)
               </span>
-              <button
-                type="button"
-                onClick={() => copyText("json", jsonPayload)}
-                className="inline-flex items-center gap-1.5 rounded-[9px] border border-line bg-canvas px-2.5 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-surface"
-              >
-                {copiedKey === "json" ? (
-                  <>
-                    <Check className="h-3 w-3 text-ink" />
-                    <span>Copied JSON</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3 w-3" />
-                    <span>Copy JSON</span>
-                  </>
-                )}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadArtifact()}
+                  className="inline-flex items-center gap-1.5 rounded-[9px] border border-line bg-canvas px-2.5 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-surface"
+                >
+                  <Download className="h-3 w-3 text-muted" />
+                  <span>Signed artifact</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyText("json", jsonPayload)}
+                  className="inline-flex items-center gap-1.5 rounded-[9px] border border-line bg-canvas px-2.5 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-surface"
+                >
+                  {copiedKey === "json" ? (
+                    <>
+                      <Check className="h-3 w-3 text-ink" />
+                      <span>Copied JSON</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      <span>Copy JSON</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
             <pre className="max-h-[240px] overflow-auto rounded-[12px] border border-line bg-surface p-3.5 font-mono text-[11.5px] leading-[1.6] text-ink">
               <code>{jsonPayload}</code>

@@ -1,5 +1,8 @@
+"use client";
+
 // OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
 // Chrome-black passport cover (Paper: "Component · Chrome passport").
+import { useId } from "react";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { getAgentMeta } from "@/lib/agentMeta";
 
@@ -33,6 +36,7 @@ export function ChromePassportCard({
   stampDate = null,
   width = 440,
 }: ChromePassportCardProps) {
+  const gradId = useId();
   const meta = getAgentMeta(agentId, displayName);
   const scale = width / 440;
   const height = Math.round(width * (7 / 11));
@@ -133,17 +137,17 @@ export function ChromePassportCard({
             <div className="flex justify-center">
               <svg width={72 * scale} height={72 * scale} viewBox="0 0 68 68" fill="none" aria-hidden>
                 <defs>
-                  <linearGradient id="ap-chrome" x1="0" y1="0" x2="1" y2="1">
+                  <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
                     <stop offset="0" stopColor="#F4F4F2" />
                     <stop offset="0.45" stopColor="#A9A9A6" />
                     <stop offset="0.7" stopColor="#E2E2DF" />
                     <stop offset="1" stopColor="#7C7C79" />
                   </linearGradient>
                 </defs>
-                <circle cx="34" cy="34" r="20" stroke="url(#ap-chrome)" strokeWidth="2.2" />
-                <path d="M14 34h40M34 14c7 6 7 34 0 40M34 14c-7 6-7 34 0 40M17 24h34M17 44h34" stroke="url(#ap-chrome)" strokeWidth="1.6" />
-                <path d="M10 40c-2-10 2-20 9-26M58 40c2-10-2-20-9-26" stroke="url(#ap-chrome)" strokeWidth="1.6" strokeLinecap="round" />
-                <path d="M9 31l-3-2M9 37l-4 0M11 25l-3-3M59 31l3-2M59 37l4 0M57 25l3-3" stroke="url(#ap-chrome)" strokeWidth="1.6" strokeLinecap="round" />
+                <circle cx="34" cy="34" r="20" stroke={`url(#${gradId})`} strokeWidth="2.2" />
+                <path d="M14 34h40M34 14c7 6 7 34 0 40M34 14c-7 6-7 34 0 40M17 24h34M17 44h34" stroke={`url(#${gradId})`} strokeWidth="1.6" />
+                <path d="M10 40c-2-10 2-20 9-26M58 40c2-10-2-20-9-26" stroke={`url(#${gradId})`} strokeWidth="1.6" strokeLinecap="round" />
+                <path d="M9 31l-3-2M9 37l-4 0M11 25l-3-3M59 31l3-2M59 37l4 0M57 25l3-3" stroke={`url(#${gradId})`} strokeWidth="1.6" strokeLinecap="round" />
               </svg>
             </div>
 

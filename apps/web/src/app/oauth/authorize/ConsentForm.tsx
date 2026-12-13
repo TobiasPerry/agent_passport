@@ -5,6 +5,8 @@ import type { AgentRole } from "@agent-passport/contracts";
 
 interface ConsentFormProps {
   requestId: string;
+  consentToken: string;
+  isDcr?: boolean;
   clientName: string;
   clientDomain: string;
   clientId: string;
@@ -17,6 +19,8 @@ interface ConsentFormProps {
 
 export function ConsentForm({
   requestId,
+  consentToken,
+  isDcr = false,
   clientName,
   clientDomain,
   clientId,
@@ -51,6 +55,7 @@ export function ConsentForm({
             ? {
                 action: "approve",
                 request_id: requestId,
+                consent_token: consentToken,
                 role_id: roleId,
                 mandate_intent: mandateIntent,
               }
@@ -75,45 +80,43 @@ export function ConsentForm({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4">
+      <div className="rounded-[14px] border border-line bg-surface p-4">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-            Verified CIMD Client Identity
+          <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+            {isDcr ? "Registered OAuth Client (DCR)" : "Verified CIMD Client Identity"}
           </span>
-          <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] text-emerald-300">
+          <span className="rounded-full border border-line bg-canvas px-2.5 py-0.5 font-mono text-[11px] text-ink">
             {authMethod}
           </span>
         </div>
-        <div className="mt-2 text-base font-semibold text-white">
+        <div className="mt-2 text-[16px] font-semibold text-ink">
           {clientName}
         </div>
-        <div className="mt-1 font-mono text-xs text-zinc-400 break-all">
+        <div className="mt-1 break-all font-mono text-[12px] text-muted">
           {clientId}
         </div>
-        <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-zinc-400">
-          <span className="rounded bg-zinc-800 px-2 py-0.5">
-            Domain: <strong className="text-zinc-200">{clientDomain}</strong>
+        <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11.5px] text-muted">
+          <span className="rounded-[7px] border border-line bg-canvas px-2 py-0.5">
+            Domain: <strong className="font-medium text-ink">{clientDomain}</strong>
           </span>
-          <span className="rounded bg-zinc-800 px-2 py-0.5">
-            Resource (RFC 8707):{" "}
-            <strong className="text-zinc-200">{resource}</strong>
+          <span className="rounded-[7px] border border-line bg-canvas px-2 py-0.5">
+            Resource: <strong className="font-medium text-ink">{resource}</strong>
           </span>
-          <span className="rounded bg-zinc-800 px-2 py-0.5">
-            Requested Scope:{" "}
-            <strong className="text-zinc-200">{requestedScope}</strong>
+          <span className="rounded-[7px] border border-line bg-canvas px-2 py-0.5">
+            Scope: <strong className="font-medium text-ink">{requestedScope}</strong>
           </span>
         </div>
       </div>
 
       <div className="space-y-2">
-        <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400">
+        <label className="block text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
           Assign Agent Role (Ceiling Policy)
         </label>
         <select
           value={roleId}
           onChange={(e) => setRoleId(e.target.value)}
           disabled={submitting}
-          className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
+          className="h-10 w-full rounded-[10px] border border-line bg-canvas px-3 text-[13.5px] text-ink focus:border-ink focus:outline-none"
         >
           {roles.map((r) => (
             <option key={r.role_id} value={r.role_id}>
@@ -124,22 +127,22 @@ export function ConsentForm({
         </select>
 
         {selectedRole && (
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-xs text-zinc-300 space-y-1.5">
-            <p className="text-zinc-400">{selectedRole.description}</p>
-            <div className="flex flex-wrap gap-1.5 pt-1">
+          <div className="space-y-2 rounded-[12px] border border-line bg-surface p-3.5 text-[12.5px] text-muted">
+            <p>{selectedRole.description}</p>
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
               {selectedRole.ceiling_scope.actions.map((a) => (
                 <span
                   key={a}
-                  className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-emerald-300"
+                  className="rounded-full border border-line bg-canvas px-2 py-0.5 font-mono text-[11px] text-ink"
                 >
                   {a}
                 </span>
               ))}
-              <span className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-amber-300">
+              <span className="rounded-full border border-ask/30 bg-ask-soft px-2 py-0.5 font-mono text-[11px] text-ask-ink">
                 Max Spend: $
                 {(selectedRole.ceiling_scope.max_spend_cents / 100).toFixed(2)}
               </span>
-              <span className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-sky-300">
+              <span className="rounded-full border border-line bg-canvas px-2 py-0.5 font-mono text-[11px] text-muted">
                 TTL: {Math.round(selectedRole.max_ttl_seconds / 60)}m
               </span>
             </div>
@@ -148,7 +151,7 @@ export function ConsentForm({
       </div>
 
       <div className="space-y-2">
-        <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400">
+        <label className="block text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
           Signed Mandate Intent
         </label>
         <input
@@ -156,22 +159,22 @@ export function ConsentForm({
           value={mandateIntent}
           onChange={(e) => setMandateIntent(e.target.value)}
           disabled={submitting}
-          className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
+          className="h-10 w-full rounded-[10px] border border-line bg-canvas px-3 text-[13.5px] text-ink focus:border-ink focus:outline-none"
         />
       </div>
 
       {error && (
-        <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+        <div className="rounded-[10px] border border-block-line bg-block-soft px-3.5 py-2.5 text-[12.5px] text-block">
           {error}
         </div>
       )}
 
-      <div className="flex items-center justify-end gap-3 pt-2">
+      <div className="flex items-center justify-end gap-2.5 border-t border-line pt-4">
         <button
           type="button"
           disabled={submitting}
           onClick={() => handleDecision("deny")}
-          className="rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+          className="h-10 rounded-[10px] border border-line bg-canvas px-4 text-[13.5px] font-medium text-ink hover:bg-surface disabled:opacity-50"
         >
           Deny
         </button>
@@ -179,7 +182,7 @@ export function ConsentForm({
           type="button"
           disabled={submitting}
           onClick={() => handleDecision("approve")}
-          className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+          className="h-10 rounded-[10px] bg-ink px-4 text-[13.5px] font-semibold text-on-ink hover:bg-ink-2 disabled:opacity-50"
         >
           {submitting ? "Authorizing..." : "Approve & Mint Passport"}
         </button>

@@ -20,12 +20,13 @@ interface DelegationTreeProps {
   rootPubkey: string;
   agents: AgentProfile[];
   passports: AgentPassport[];
+  taintedPassportIds?: string[];
   pendingApprovalsCount: number;
   revokingId: string | null;
   onInspect: (passport: AgentPassport) => void;
-  onRevoke: (passportId: string) => Promise<void>;
+  onRevoke: (passportId: string, rollback?: boolean) => Promise<void>;
   onQuickIssueMuse: () => Promise<void>;
-  onGoToActivity: () => void;
+  onGoToApprovals: () => void;
 }
 
 interface TreeNode {
@@ -63,12 +64,13 @@ export function DelegationTree({
   rootPubkey,
   agents,
   passports,
+  taintedPassportIds = [],
   pendingApprovalsCount,
   revokingId,
   onInspect,
   onRevoke,
   onQuickIssueMuse,
-  onGoToActivity,
+  onGoToApprovals,
 }: DelegationTreeProps) {
   const [now, setNow] = useState(() => Date.now());
 
@@ -137,6 +139,7 @@ export function DelegationTree({
           issuerName={parent ? parentHolder : `${rootPrincipal} (Vault)`}
           rootPrincipal={rootPrincipal}
           isSubPass={depth > 0}
+          isTainted={taintedPassportIds.includes(p.passport_id)}
           now={now}
           revoking={revokingId === p.passport_id}
           onInspect={onInspect}
@@ -202,10 +205,10 @@ export function DelegationTree({
           </div>
           <button
             type="button"
-            onClick={onGoToActivity}
+            onClick={onGoToApprovals}
             className="inline-flex items-center gap-1.5 rounded-[9px] bg-ink px-3.5 py-1.5 text-[13px] font-medium text-on-ink transition-colors hover:bg-ink-2"
           >
-            <span>Review in Activity</span>
+            <span>Review in Approvals</span>
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
         </div>

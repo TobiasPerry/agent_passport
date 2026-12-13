@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
-import { exchangeAuthorizationCode } from "@agent-passport/core/auth/oauth";
-import { getRequestOrigin } from "@/lib/origin";
+import {
+  exchangeAuthorizationCode,
+  exchangeRefreshToken,
+} from "@agent-passport/core/auth/oauth";
+import { allowLocalhostCimd, getRequestOrigin } from "@/lib/origin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -48,23 +51,43 @@ export async function POST(request: Request) {
   }
 
   const origin = getRequestOrigin(request);
+  const cimdOptions = { allowLocalhost: allowLocalhostCimd(origin) };
 
   try {
-    const issued = await exchangeAuthorizationCode({
-      grant_type: params.grant_type ?? "",
-      code: params.code ?? "",
-      redirect_uri: params.redirect_uri ?? "",
-      client_id: params.client_id ?? "",
-      code_verifier: params.code_verifier ?? "",
-      resource: params.resource ?? "",
-      client_assertion_type: params.client_assertion_type,
-      client_assertion: params.client_assertion,
-      token_endpoint_url: `${origin}/api/oauth/token`,
-    });
+    const grantType = params.grant_type ?? "";
+    const issued =
+      grantType === "refresh_token"
+        ? await exchangeRefreshToken(
+            {
+              grant_type: grantType,
+              refresh_token: params.refresh_token ?? "",
+              client_id: params.client_id ?? "",
+              resource: params.resource || undefined,
+              client_assertion_type: params.client_assertion_type,
+              client_assertion: params.client_assertion,
+              token_endpoint_url: `${origin}/api/oauth/token`,
+            },
+            cimdOptions
+          )
+        : await exchangeAuthorizationCode(
+            {
+              grant_type: grantType,
+              code: params.code ?? "",
+              redirect_uri: params.redirect_uri ?? "",
+              client_id: params.client_id ?? "",
+              code_verifier: params.code_verifier ?? "",
+              resource: params.resource ?? "",
+              client_assertion_type: params.client_assertion_type,
+              client_assertion: params.client_assertion,
+              token_endpoint_url: `${origin}/api/oauth/token`,
+            },
+            cimdOptions
+          );
 
     return NextResponse.json(
       {
         access_token: issued.access_token,
+        refresh_token: issued.refresh_token,
         token_type: issued.token_type,
         expires_in: issued.expires_in,
         scope: issued.scope,

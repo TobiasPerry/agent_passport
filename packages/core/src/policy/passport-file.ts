@@ -18,6 +18,7 @@ import {
   getStoredUpstreamMcpServer,
   listRoles,
   listUpstreamMcpServers,
+  updateAgentHouseRules,
   upsertRole,
 } from "../store";
 import { scanOutboundParams } from "../vault/dlp";
@@ -161,12 +162,34 @@ export function parseSimpleYaml(content: string): Record<string, unknown> {
     while (idx < lines.length && lines[idx].indent === mapIndent) {
       const line = lines[idx].text;
       if (line.startsWith("- ")) break;
-      const colonIdx = line.indexOf(":");
-      if (colonIdx <= 0) {
-        throw new Error(`Invalid .passport YAML syntax near: '${line}'`);
+      let key: string;
+      let rest: string;
+      if (line.startsWith('"') || line.startsWith("'")) {
+        const quote = line[0];
+        let endQuote = -1;
+        for (let i = 1; i < line.length; i++) {
+          if (line[i] === quote && line[i - 1] !== "\\") {
+            endQuote = i;
+            break;
+          }
+        }
+        const colonIdx = endQuote > 0 ? line.indexOf(":", endQuote + 1) : -1;
+        if (colonIdx <= 0) {
+          throw new Error(`Invalid .passport YAML syntax near: '${line}'`);
+        }
+        key = line.slice(1, endQuote);
+        rest = line.slice(colonIdx + 1).trim();
+      } else if (line.endsWith(":")) {
+        key = line.slice(0, -1).trim();
+        rest = "";
+      } else {
+        const colonIdx = line.indexOf(":");
+        if (colonIdx <= 0) {
+          throw new Error(`Invalid .passport YAML syntax near: '${line}'`);
+        }
+        key = line.slice(0, colonIdx).trim();
+        rest = line.slice(colonIdx + 1).trim();
       }
-      const key = line.slice(0, colonIdx).trim().replace(/^["']|["']$/g, "");
-      const rest = line.slice(colonIdx + 1).trim();
       idx++;
 
       if (rest === "") {
@@ -501,10 +524,16 @@ export async function importPassportManifest(
   for (const [agentId, agentDef] of Object.entries(manifest.agents)) {
     const targetRoles =
       agentDef.roles ?? (agentDef.role ? [agentDef.role] : []);
+    let touched = false;
     if (targetRoles.length > 0 && getStoredAgent(agentId)) {
       assignAgentRoles(agentId, { role_ids: targetRoles });
-      appliedAgents.push(agentId);
+      touched = true;
     }
+    if (agentDef.house_rules && getStoredAgent(agentId)) {
+      updateAgentHouseRules(agentId, agentDef.house_rules);
+      touched = true;
+    }
+    if (touched) appliedAgents.push(agentId);
   }
 
   return {
@@ -597,7 +626,7 @@ export function exportPassportManifestYaml(authorityUrl?: string): string {
   lines.push("", "agents:");
   for (const agent of snapshot.agents) {
     if (agent.is_sub_agent) continue;
-    lines.push(`  ${agent.agent_id}:`);
+    lines.push(`  ${yamlStr(agent.agent_id)}:`);
     lines.push(`    display_name: ${yamlStr(agent.display_name)}`);
     const roleIds =
       agent.role_ids && agent.role_ids.length > 0
@@ -607,6 +636,9 @@ export function exportPassportManifestYaml(authorityUrl?: string): string {
           : [];
     if (roleIds.length > 0) {
       lines.push(`    roles: ${yamlArray(roleIds)}`);
+    }
+    if (agent.house_rules && agent.house_rules.length > 0) {
+      lines.push(`    house_rules: ${yamlArray(agent.house_rules)}`);
     }
     if (agent.cimd_client_id) {
       lines.push(`    cimd_client_id: ${agent.cimd_client_id}`);

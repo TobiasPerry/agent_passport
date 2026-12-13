@@ -11,11 +11,13 @@ import {
   getActionJournalForPassports,
   getServiceToken,
   getVaultSecrets,
+  listAllUpstreamSecrets,
   markJournalEntryRolledBack,
   recordActionJournal,
 } from "../store";
 import { RUN, UNDO, type Api } from "./actions";
 import { scanOutboundParams } from "./dlp";
+import { executeUpstreamMcpTool } from "./mcp-upstream";
 
 // ============================================================================
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
@@ -595,7 +597,11 @@ export async function executeVaultAction(input: {
   // Outbound DLP / secret exfiltration gate (runs BEFORE any external call or wallet debit)
   const dlp = scanOutboundParams(
     input.params ?? {},
-    [secrets.github_token, ...Object.keys(BASE).map(getServiceToken)]
+    [
+      secrets.github_token,
+      ...Object.keys(BASE).map(getServiceToken),
+      ...listAllUpstreamSecrets(),
+    ]
   );
   if (!dlp.ok) {
     const categories = Array.from(
@@ -668,6 +674,30 @@ export async function executeVaultAction(input: {
       ok: false,
       summary: `Unsupported Pagos vault action '${input.action}'`,
     };
+  }
+
+  if (input.provider === "mcp") {
+    const parts = input.action.split(":");
+    const upstreamId = parts.length >= 3 ? parts[1] : input.resource;
+    const toolName = parts.length >= 3 ? parts.slice(2).join(":") : input.action;
+    const res = await executeUpstreamMcpTool({
+      upstreamId,
+      toolName,
+      args: input.params ?? {},
+      dryRun,
+    });
+    if (res.ok && input.provenance && !dryRun) {
+      recordActionJournal({
+        timestamp: Date.now(),
+        passport_id: input.provenance.passport_id,
+        agent_id: input.provenance.agent_id,
+        provider: "mcp",
+        action: input.action,
+        resource: upstreamId,
+        mode: "live",
+      });
+    }
+    return res;
   }
 
   return executeCatalogAction(input.action, input.resource, input.params ?? {}, dryRun, input.provenance);

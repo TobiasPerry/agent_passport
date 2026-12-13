@@ -1,24 +1,32 @@
 "use client";
 
-// OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
-// Human-in-the-loop inbox (Paper artboard "04 · Approvals").
-
 import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, Check } from "lucide-react";
-import type { AgentPassport, AgentProfile, TraceEvent } from "@agent-passport/contracts";
+import { AlertCircle, Check, UserCheck } from "lucide-react";
+import type {
+  AgentPassport,
+  AgentProfile,
+  HumanPrincipal,
+  PassportUsage,
+  TraceEvent,
+} from "@agent-passport/contracts";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { getAgentMeta } from "@/lib/agentMeta";
-import { useHouseRules } from "@/lib/houseRules";
 
 interface ApprovalsViewProps {
   traces: TraceEvent[];
   pendingTraceIds: string[];
   passports: AgentPassport[];
+  passportUsage?: Record<string, PassportUsage>;
   agents: AgentProfile[];
+  humans?: HumanPrincipal[];
   resolvingTraceId: string | null;
   revokingId: string | null;
-  onResolve: (traceId: string, decision: "APPROVE" | "REJECT") => Promise<void>;
-  onFreeze: (passportId: string) => Promise<void>;
+  onResolve: (
+    traceId: string,
+    decision: "APPROVE" | "REJECT",
+    approverId?: string
+  ) => Promise<void>;
+  onFreeze: (passportId: string, rollback?: boolean) => Promise<void>;
 }
 
 const money = (cents?: number) =>
@@ -54,13 +62,28 @@ export function ApprovalsView({
   traces,
   pendingTraceIds,
   passports,
+  passportUsage = {},
   agents,
+  humans = [],
   resolvingTraceId,
   revokingId,
   onResolve,
   onFreeze,
 }: ApprovalsViewProps) {
   const [tab, setTab] = useState<"waiting" | "decided">("waiting");
+  const approvers = useMemo(() => {
+    const eligible = humans.filter((h) => !h.role_ids.every((r) => r === "human_auditor"));
+    return eligible.length > 0
+      ? eligible
+      : [
+          { principal_id: "human:tobias", display_name: "Tobias (Root Admin)", role_ids: ["human_admin"], status: "ACTIVE" as const },
+          { principal_id: "human:alice", display_name: "Alice (Security Approver)", role_ids: ["human_approver"], status: "ACTIVE" as const },
+        ];
+  }, [humans]);
+  const [activeApproverId, setActiveApproverId] = useState(
+    approvers[0]?.principal_id ?? "human:tobias"
+  );
+
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 15_000);
@@ -71,7 +94,10 @@ export function ApprovalsView({
     () => traces.filter((t) => pendingTraceIds.includes(t.trace_id)),
     [traces, pendingTraceIds]
   );
-  const decided = useMemo(() => traces.filter((t) => t.event_type === "APPROVE").slice(0, 20), [traces]);
+  const decided = useMemo(
+    () => traces.filter((t) => t.event_type === "APPROVE").slice(0, 20),
+    [traces]
+  );
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const list = tab === "waiting" ? pending : decided;
@@ -88,24 +114,43 @@ export function ApprovalsView({
               : `Your agents are paused on ${pending.length} ${pending.length === 1 ? "request" : "requests"}. Nothing happens until you decide.`}
           </p>
         </div>
-        <div className="flex items-center gap-1 rounded-[10px] bg-surface p-1 text-[13px] font-semibold" role="tablist">
-          {(["waiting", "decided"] as const).map((id) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              onClick={() => {
-                setTab(id);
-                setSelectedId(null);
-              }}
-              className={`rounded-[7px] px-3 py-1.5 ${
-                tab === id ? "bg-canvas text-ink shadow-[0_0_0_1px_var(--color-line)]" : "text-muted"
-              }`}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Approver switcher for multi-human dual-approval quorum */}
+          <label className="inline-flex items-center gap-1.5 rounded-[10px] border border-line bg-canvas px-2.5 py-1.5 text-[12px] text-muted">
+            <UserCheck className="h-3.5 w-3.5 text-ink" />
+            <span>Acting as</span>
+            <select
+              value={activeApproverId}
+              onChange={(e) => setActiveApproverId(e.target.value)}
+              className="bg-transparent font-semibold text-ink focus:outline-none"
             >
-              {id === "waiting" ? `Waiting · ${pending.length}` : "Decided"}
-            </button>
-          ))}
+              {approvers.map((h) => (
+                <option key={h.principal_id} value={h.principal_id}>
+                  {h.display_name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="flex items-center gap-1 rounded-[10px] bg-surface p-1 text-[13px] font-semibold" role="tablist">
+            {(["waiting", "decided"] as const).map((id) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                onClick={() => {
+                  setTab(id);
+                  setSelectedId(null);
+                }}
+                className={`rounded-[7px] px-3 py-1.5 ${
+                  tab === id ? "bg-canvas text-ink shadow-[0_0_0_1px_var(--color-line)]" : "text-muted"
+                }`}
+              >
+                {id === "waiting" ? `Waiting · ${pending.length}` : "Decided"}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -117,7 +162,7 @@ export function ApprovalsView({
           <span className="text-[16px] font-semibold">{tab === "waiting" ? "All clear" : "No decisions yet"}</span>
           <span className="max-w-[360px] text-[14px] text-muted">
             {tab === "waiting"
-              ? "When an agent wants something above its limits, like a large payment, it pauses and waits here for you."
+              ? "When an agent wants something above its limits, like a large payment or a dual-approval action, it pauses here."
               : "Requests you approve or deny will be listed here."}
           </span>
         </div>
@@ -128,7 +173,13 @@ export function ApprovalsView({
               const meta = getAgentMeta(t.agent_id, agents.find((a) => a.agent_id === t.agent_id)?.display_name);
               const isSel = selected?.trace_id === t.trace_id;
               const outcome =
-                t.event_type === "APPROVE" ? (t.status === "BLOCKED" ? "Denied" : "Approved") : null;
+                t.event_type === "APPROVE"
+                  ? t.status === "BLOCKED"
+                    ? "Denied"
+                    : t.status === "PENDING_APPROVAL"
+                      ? "Partial quorum"
+                      : "Approved"
+                  : null;
               return (
                 <li key={t.trace_id}>
                   <button
@@ -143,7 +194,15 @@ export function ApprovalsView({
                       <span className="flex items-center justify-between gap-2">
                         <span className="text-[13px] font-semibold text-muted">{meta.name}</span>
                         {outcome ? (
-                          <span className={`text-[12px] font-semibold ${outcome === "Denied" ? "text-block" : "text-ink"}`}>
+                          <span
+                            className={`text-[12px] font-semibold ${
+                              outcome === "Denied"
+                                ? "text-block"
+                                : outcome === "Partial quorum"
+                                  ? "text-ask-ink"
+                                  : "text-ink"
+                            }`}
+                          >
                             {outcome}
                           </span>
                         ) : (
@@ -166,7 +225,9 @@ export function ApprovalsView({
               key={selected.trace_id}
               trace={selected}
               passport={passports.find((p) => p.passport_id === selected.passport_id) ?? null}
-              agentName={getAgentMeta(selected.agent_id).name}
+              usage={passportUsage[selected.passport_id]}
+              agent={agents.find((a) => a.agent_id === selected.agent_id) ?? null}
+              approverId={activeApproverId}
               waiting={tab === "waiting"}
               now={now}
               resolving={resolvingTraceId === selected.trace_id}
@@ -184,7 +245,9 @@ export function ApprovalsView({
 function ApprovalDetail({
   trace,
   passport,
-  agentName,
+  usage,
+  agent,
+  approverId,
   waiting,
   now,
   resolving,
@@ -194,19 +257,32 @@ function ApprovalDetail({
 }: {
   trace: TraceEvent;
   passport: AgentPassport | null;
-  agentName: string;
+  usage?: PassportUsage;
+  agent: AgentProfile | null;
+  approverId: string;
   waiting: boolean;
   now: number;
   resolving: boolean;
   freezing: boolean;
-  onResolve: (traceId: string, decision: "APPROVE" | "REJECT") => Promise<void>;
-  onFreeze: (passportId: string) => Promise<void>;
+  onResolve: (
+    traceId: string,
+    decision: "APPROVE" | "REJECT",
+    approverId?: string
+  ) => Promise<void>;
+  onFreeze: (passportId: string, rollback?: boolean) => Promise<void>;
 }) {
-  const { rules } = useHouseRules(trace.agent_id);
+  const agentName = getAgentMeta(trace.agent_id, agent?.display_name).name;
+  const rules = passport?.house_rules ?? agent?.house_rules ?? [];
   const isPay = trace.action?.endsWith(":pay") ?? false;
   const amount = money(trace.amount_cents);
   const cap = passport?.scope.max_spend_cents;
-  const left = cap !== undefined && trace.amount_cents !== undefined ? cap - trace.amount_cents : null;
+  const alreadySpent = usage?.spent_cents ?? 0;
+  const left =
+    cap !== undefined && trace.amount_cents !== undefined
+      ? cap - alreadySpent - trace.amount_cents
+      : cap !== undefined
+        ? cap - alreadySpent
+        : null;
   const reasons = trace.deterministic.reasons.filter(Boolean);
   const msLeft = passport ? passport.expires_at - now : null;
 
@@ -259,7 +335,8 @@ function ApprovalDetail({
             <span className="text-[14px] text-muted">
               {left !== null ? (
                 <>
-                  <span className="font-semibold text-ink">{money(Math.max(0, left))} left</span> of {money(cap)} if you approve
+                  <span className="font-semibold text-ink">{money(Math.max(0, left))} left</span> of {money(cap)}
+                  {alreadySpent > 0 ? ` (${money(alreadySpent)} already spent)` : " if you approve"}
                 </>
               ) : (
                 <>Limit {money(cap)}</>
@@ -277,7 +354,7 @@ function ApprovalDetail({
           ))}
           {rules.length > 0 && (
             <span className="text-[13px] text-muted">
-              House rules on file: {rules.map((r) => `“${r.text}”`).join(", ")}
+              Signed house rules: {rules.map((r) => `“${r}”`).join(", ")}
             </span>
           )}
         </div>
@@ -295,7 +372,7 @@ function ApprovalDetail({
           <button
             type="button"
             disabled={resolving}
-            onClick={() => onResolve(trace.trace_id, "APPROVE")}
+            onClick={() => onResolve(trace.trace_id, "APPROVE", approverId)}
             className="flex h-[46px] items-center rounded-[10px] bg-ink px-[22px] text-[15px] font-semibold text-on-ink hover:bg-ink-2 disabled:opacity-60"
           >
             {resolving ? "Working…" : isPay && amount ? `Approve ${amount}` : "Approve"}
@@ -303,7 +380,7 @@ function ApprovalDetail({
           <button
             type="button"
             disabled={resolving}
-            onClick={() => onResolve(trace.trace_id, "REJECT")}
+            onClick={() => onResolve(trace.trace_id, "REJECT", approverId)}
             className="flex h-[46px] items-center rounded-[10px] border border-line px-5 text-[15px] font-semibold hover:bg-surface disabled:opacity-60"
           >
             Deny
@@ -312,10 +389,10 @@ function ApprovalDetail({
             <button
               type="button"
               disabled={freezing}
-              onClick={() => onFreeze(passport.passport_id)}
+              onClick={() => onFreeze(passport.passport_id, true)}
               className="ml-auto text-[14px] font-semibold text-block hover:underline disabled:opacity-60"
             >
-              {freezing ? "Freezing…" : `Freeze ${agentName}`}
+              {freezing ? "Freezing…" : `Freeze & Undo ${agentName}`}
             </button>
           )}
         </div>

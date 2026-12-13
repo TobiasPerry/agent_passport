@@ -160,10 +160,35 @@ async function proposeScope(task: string, ceiling: CapabilityScope) {
   const allowed_resources: string[] = [];
   let max_spend_cents = 0;
 
-  for (const service of providersOf(actions).filter((s) => s !== "pagos")) {
+  for (const service of providersOf(actions).filter((s) => s !== "pagos" && s !== "mcp")) {
     const own = ceiling.allowed_resources.filter((r) => serviceOf(r) === service);
     const named = own.filter((r) => task.toLowerCase().includes(r.replace(`${service}:`, "").toLowerCase()));
     allowed_resources.push(...(named.length ? named : own));
+  }
+  // Support downstream MCP upstreams declared in the agent's ceiling (e.g. mcp:linear:*, mcp:*)
+  if (ceiling.providers.includes("mcp")) {
+    const mcpActions = ceiling.actions.filter((a) => a.startsWith("mcp:"));
+    const lowerTask = task.toLowerCase();
+    const matchedMcp = mcpActions.filter((a) => {
+      if (/\bmcp\b/i.test(task)) return true;
+      const parts = a.split(":");
+      const upstream = parts[1];
+      return Boolean(upstream && upstream !== "*" && lowerTask.includes(upstream.toLowerCase()));
+    });
+    if (matchedMcp.length > 0) {
+      for (const a of matchedMcp) {
+        if (!actions.includes(a)) actions.push(a);
+      }
+      const mcpResources = ceiling.allowed_resources.filter((r) => {
+        if (r === "*") return true;
+        return matchedMcp.some((a) => {
+          const upstream = a.split(":")[1];
+          return upstream === "*" || r.toLowerCase() === upstream?.toLowerCase();
+        });
+      });
+      allowed_resources.push(...(mcpResources.length ? mcpResources : ceiling.allowed_resources));
+      notes.push(`Matched MCP upstream scope: ${matchedMcp.join(", ")}.`);
+    }
   }
   if (actions.includes("pagos:pay")) {
     const merchants = ceiling.allowed_resources.filter((r) => r !== "*" && serviceOf(r) === "pagos");
@@ -287,6 +312,7 @@ export async function requestAgentPassport(input: PassportRequestInput): Promise
 
   const root = getRootKeys();
   const now = Date.now();
+  const houseRules = agent.house_rules?.filter((r) => r.trim().length > 0);
   const passport = signPassport(
     {
       passport_id: `pp_${randomUUID()}`,
@@ -294,6 +320,7 @@ export async function requestAgentPassport(input: PassportRequestInput): Promise
       subject_agent_id: agent.agent_id,
       subject_pubkey: agent.pubkey,
       mandate_intent: input.task,
+      ...(houseRules && houseRules.length > 0 ? { house_rules: [...houseRules] } : {}),
       scope,
       issued_at: now,
       expires_at: now + (input.ttl_seconds ?? 3600) * 1000,
@@ -374,7 +401,20 @@ export async function delegateSubPassport(input: PassportDelegateInput): Promise
   }
 
   const now = Date.now();
-  const sub = registerSubAgent(input.sub_agent_id, input.sub_agent_name ?? input.sub_agent_id, scope);
+  const mergedHouseRules = Array.from(
+    new Set(
+      [...(parent.house_rules ?? []), ...(input.house_rules ?? [])]
+        .map((rule) => rule.trim())
+        .filter(Boolean)
+    )
+  );
+  const sub = registerSubAgent(
+    input.sub_agent_id,
+    input.sub_agent_name ?? input.sub_agent_id,
+    scope,
+    undefined,
+    input.sub_agent_pubkey
+  );
   const passport = signPassport(
     {
       passport_id: `pp_${randomUUID()}`,
@@ -383,6 +423,7 @@ export async function delegateSubPassport(input: PassportDelegateInput): Promise
       subject_agent_id: sub.agent_id,
       subject_pubkey: sub.pubkey,
       mandate_intent: input.task,
+      ...(mergedHouseRules.length > 0 ? { house_rules: mergedHouseRules } : {}),
       scope,
       issued_at: now,
       expires_at: Math.min(now + (input.ttl_seconds ?? 3600) * 1000, parent.expires_at),

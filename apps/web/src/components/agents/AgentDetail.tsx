@@ -15,7 +15,8 @@ interface AgentDetailProps {
   revokingId: string | null;
   onBack: () => void;
   onEditLimits: (agent: AgentProfile) => void;
-  onFreeze: (passportId: string) => Promise<void>;
+  onSaveHouseRules: (agentId: string, rules: string[]) => Promise<void>;
+  onFreeze: (passportId: string, rollback?: boolean) => Promise<void>;
   onInspectPassport: (passport: AgentPassport) => void;
 }
 
@@ -29,6 +30,7 @@ export function AgentDetail({
   revokingId,
   onBack,
   onEditLimits,
+  onSaveHouseRules,
   onFreeze,
   onInspectPassport,
 }: AgentDetailProps) {
@@ -86,16 +88,28 @@ export function AgentDetail({
               Edit limits
             </button>
             {active.length > 0 && (
-              <button
-                type="button"
-                disabled={revokingId !== null}
-                onClick={async () => {
-                  for (const p of active) await onFreeze(p.passport_id);
-                }}
-                className="flex h-10 items-center rounded-[9px] border border-block-line px-4 text-[14px] font-semibold text-block hover:bg-block-soft disabled:opacity-60"
-              >
-                {revokingId ? "Freezing…" : `Freeze ${meta.name}`}
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={revokingId !== null}
+                  onClick={async () => {
+                    for (const p of active) await onFreeze(p.passport_id, false);
+                  }}
+                  className="flex h-10 items-center rounded-[9px] border border-block-line px-4 text-[14px] font-semibold text-block hover:bg-block-soft disabled:opacity-60"
+                >
+                  {revokingId ? "Freezing…" : `Freeze ${meta.name}`}
+                </button>
+                <button
+                  type="button"
+                  disabled={revokingId !== null}
+                  onClick={async () => {
+                    for (const p of active) await onFreeze(p.passport_id, true);
+                  }}
+                  className="flex h-10 items-center rounded-[9px] bg-block px-4 text-[14px] font-semibold text-white hover:opacity-90 disabled:opacity-60"
+                >
+                  Freeze &amp; Undo Actions
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -131,7 +145,12 @@ export function AgentDetail({
               stricter rules, never looser ones.
             </p>
           </div>
-          <HouseRulesEditor agentId={agent.agent_id} variant="full" />
+          <HouseRulesEditor
+            agentId={agent.agent_id}
+            rules={agent.house_rules ?? []}
+            onSaveRules={onSaveHouseRules}
+            variant="full"
+          />
         </section>
       )}
 

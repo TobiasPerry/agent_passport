@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { ExecutionRequest, ExecutionResult, TraceEvent, Verdict } from "@agent-passport/contracts";
+import { actionDef } from "../catalog";
 import { checkQuotas, evaluateDeterministicPolicy, type DeterministicPolicyResult } from "../policy/enforce";
 import {
   appendTrace,
+  getPassportTaint,
   getPendingApproval,
   getRootKeys,
   isChainActive,
   popPendingApproval,
   quarantinePassport,
   recordApprovalVote,
+  recordPassportTaint,
   recordPassportUsage,
   releasePassportUsage,
   savePendingApproval,
@@ -82,15 +85,38 @@ async function callVault(req: ExecutionRequest, policy: DeterministicPolicyResul
   }
 }
 
+export interface VerifyAndExecuteOptions {
+  /** Skip Ed25519 request_signature when authenticated by an MCP OAuth 2.1 Bearer session. */
+  skipRequestSignature?: boolean;
+}
+
+function extractReadableResponseText(execution: ExecutionResult): string {
+  const parts: string[] = [];
+  if (execution.summary) parts.push(execution.summary);
+  if (execution.data) {
+    try {
+      const serialized = JSON.stringify(execution.data);
+      if (serialized && serialized !== "{}") parts.push(serialized);
+    } catch {
+      // Ignore unserializable data
+    }
+  }
+  return parts.join("\n").slice(0, 4000);
+}
+
 export async function verifyAndExecute(
-  req: ExecutionRequest
+  req: ExecutionRequest,
+  options: VerifyAndExecuteOptions = {}
 ): Promise<{
   httpStatus: 200 | 403;
   trace: TraceEvent;
   execution?: ExecutionResult;
 }> {
   const p = req.passport;
-  const policy = evaluateDeterministicPolicy(req, { contextIsJudged: true });
+  const policy = evaluateDeterministicPolicy(req, {
+    contextIsJudged: true,
+    skipRequestSignature: options.skipRequestSignature,
+  });
   const deterministic = { verdict: policy.verdict, reasons: policy.reasons, latency_ms: policy.latency_ms };
   if (policy.verdict === "DENY") {
     const trace = record(req, policy.auto_quarantined ? "QUARANTINE" : "EXECUTE", "BLOCKED", deterministic);
@@ -99,15 +125,28 @@ export async function verifyAndExecute(
 
   let root = p;
   while (root.parent_passport) root = root.parent_passport;
+
+  // Proxy-side session taint tracking: even if a hijacked agent omits `untrusted_context`,
+  // any untrusted external data previously read through the Vault is automatically fed to Jev!
+  const isRead = actionDef(req.action)?.kind === "read";
+  const sessionTaints = !isRead || (req.amount_cents ?? 0) > 0 ? getPassportTaint(p) : [];
+  const taintContext = sessionTaints
+    .map((t) => `[Vault Proxy Taint from ${t.source}]: ${t.excerpt}`)
+    .join("\n\n");
+  const combinedUntrustedContext = [req.untrusted_context?.trim(), taintContext]
+    .filter(Boolean)
+    .join("\n\n") || undefined;
+
   const semantic = await judgeAction({
     task: p.mandate_intent,
     root_task: root === p ? undefined : root.mandate_intent,
+    house_rules: p.house_rules,
     provider: req.provider,
     action: req.action,
     resource: req.resource,
     amount_cents: req.amount_cents ?? 0,
     params: req.params,
-    untrusted_context: req.untrusted_context,
+    untrusted_context: combinedUntrustedContext,
   });
 
   const final = strictest(policy.verdict, semantic.verdict);
@@ -148,6 +187,15 @@ export async function verifyAndExecute(
   }
 
   const execution = await run(req, policy);
+
+  // Record server-side taint whenever external data is read through the Vault proxy
+  if (execution.ok && (isRead || req.provider === "mcp") && !policy.dry_run) {
+    const responseText = extractReadableResponseText(execution);
+    if (responseText.length > 0) {
+      recordPassportTaint(p.passport_id, `${req.action}@${req.resource}`, responseText);
+    }
+  }
+
   const trace = record(req, "EXECUTE", execution.ok ? "APPROVED" : "BLOCKED", deterministic, {
     semantic,
     result_preview: execution.summary,

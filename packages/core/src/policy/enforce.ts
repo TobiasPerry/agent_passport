@@ -19,7 +19,11 @@ import {
   isChainActive,
   recordDenialStrike,
 } from "../store";
-import { composeRolePermissions, getAgentRoleIds } from "../auth/roles";
+import {
+  applyPartialScopeRestriction,
+  composeRolePermissions,
+  getAgentRoleIds,
+} from "../auth/roles";
 
 // ============================================================================
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
@@ -368,25 +372,46 @@ export function evaluateDeterministicPolicy(
         }
       }
 
-      // Re-evaluate live stacked roles (grant union + restrict guardrails)
-      if (assignedRoleIds.length > 0) {
-        const liveEffective = composeRolePermissions({
-          principalId: agent.agent_id,
-          principalType: agent.is_sub_agent ? "sub_agent" : "agent",
-          roleIds: assignedRoleIds,
-          rolesRegistry: rolesMap,
-          ceilingOverride: agent.ceiling_override,
-        });
-        const liveScope = liveEffective.ceiling_scope;
+      // Re-evaluate live stacked roles (or custom ceiling_scope + attached restrict guardrails)
+      if (assignedRoleIds.length > 0 || agent.ceiling_custom) {
+        let liveScope = agent.ceiling_scope;
+        let activeRoleLabels: string[] = [];
+
+        if (agent.ceiling_custom) {
+          // User explicitly edited this agent's ceiling_scope; keep it as the base
+          // and monotonically intersect any attached `mode: "restrict"` guardrails.
+          for (const roleId of assignedRoleIds) {
+            const roleDef = rolesMap.get(roleId);
+            if (!roleDef || roleDef.active === false) continue;
+            activeRoleLabels.push(roleDef.role_id);
+            if (roleDef.mode === "restrict") {
+              const restriction = roleDef.scope_restrictions ?? roleDef.ceiling_scope;
+              if (restriction) {
+                liveScope = applyPartialScopeRestriction(liveScope, restriction);
+              }
+            }
+          }
+          if (activeRoleLabels.length === 0) activeRoleLabels = ["custom_policy"];
+        } else {
+          const liveEffective = composeRolePermissions({
+            principalId: agent.agent_id,
+            principalType: agent.is_sub_agent ? "sub_agent" : "agent",
+            roleIds: assignedRoleIds,
+            rolesRegistry: rolesMap,
+            ceilingOverride: agent.ceiling_override,
+          });
+          liveScope = liveEffective.ceiling_scope;
+          activeRoleLabels = liveEffective.active_roles;
+        }
 
         if (!liveScope.providers.includes(req.provider)) {
           denyReasons.push(
-            `Provider '${req.provider}' is no longer permitted by agent '${agent.agent_id}' live roles [${liveEffective.active_roles.join(", ") || "none"}]`
+            `Provider '${req.provider}' is no longer permitted by agent '${agent.agent_id}' live policy [${activeRoleLabels.join(", ") || "none"}]`
           );
         }
         if (!isActionAllowed(req.action, liveScope.actions)) {
           denyReasons.push(
-            `Action '${req.action}' is no longer permitted by agent '${agent.agent_id}' live roles [${liveEffective.active_roles.join(", ") || "none"}]`
+            `Action '${req.action}' is no longer permitted by agent '${agent.agent_id}' live policy [${activeRoleLabels.join(", ") || "none"}]`
           );
         }
         if (
@@ -394,7 +419,7 @@ export function evaluateDeterministicPolicy(
           !liveScope.allowed_resources.includes(req.resource)
         ) {
           denyReasons.push(
-            `Resource '${req.resource}' is outside agent '${agent.agent_id}' live role resources`
+            `Resource '${req.resource}' is outside agent '${agent.agent_id}' live policy resources`
           );
         }
         if (
