@@ -84,9 +84,10 @@ function humanHeadline(trace: TraceEvent): string {
   }
 
   if (trace.status === "PENDING_APPROVAL") {
+    // Neutral wording: this trace keeps PENDING_APPROVAL even after you decide.
     return amount
-      ? `Approve ${amount} payment by ${agent}?`
-      : `Approve action by ${agent}?`;
+      ? `${agent} asked to pay ${amount}`
+      : `${agent} asked for your OK`;
   }
   if (trace.status === "BLOCKED") {
     if (trace.action === "pagos:pay" && amount) {
@@ -131,14 +132,14 @@ export function TraceWaterfall({
 
   const pendingSet = new Set(pendingApprovalTraceIds);
   const pendingCount = traces.filter(
-    (t) => t.status === "PENDING_APPROVAL" || pendingSet.has(t.trace_id)
+    (t) => pendingSet.has(t.trace_id)
   ).length;
   const blockedCount = traces.filter((t) => t.status === "BLOCKED").length;
 
   const filtered = traces.filter((t) => {
     if (filter === "blocked") return t.status === "BLOCKED";
     if (filter === "pending") {
-      return t.status === "PENDING_APPROVAL" || pendingSet.has(t.trace_id);
+      return pendingSet.has(t.trace_id);
     }
     return true;
   });
@@ -215,7 +216,8 @@ export function TraceWaterfall({
             const isInjection = trace.semantic?.injection_detected === true;
             const isZeroLlmBlock =
               trace.deterministic.verdict === "DENY" && !trace.semantic;
-            const isPending = trace.status === "PENDING_APPROVAL";
+            // Only the live pending list counts; decided traces keep their old status.
+            const isPending = pendingSet.has(trace.trace_id);
             const isResolving = resolvingTraceId === trace.trace_id;
             const isExpanded = Boolean(expandedIds[trace.trace_id]);
             const isRevoke = trace.event_type === "REVOKE";

@@ -429,11 +429,9 @@ export default function MissionControlPage() {
   const frozenPassportsCount = state.passports.filter(
     (p) => p.status === "QUARANTINED" || p.status === "REVOKED"
   ).length;
-  const pendingApprovalsCount = state.traces.filter(
-    (t) =>
-      t.status === "PENDING_APPROVAL" ||
-      state.pending_approval_trace_ids.includes(t.trace_id)
-  ).length;
+  // The original trace keeps status PENDING_APPROVAL after it is decided,
+  // so the live list of pending ids is the source of truth.
+  const pendingApprovalsCount = state.pending_approval_trace_ids.length;
   const blockedTracesCount = state.traces.filter(
     (t) => t.status === "BLOCKED"
   ).length;
