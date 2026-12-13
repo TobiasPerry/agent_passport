@@ -6,6 +6,7 @@ import type {
   TraceEvent,
   Verdict,
 } from "@agent-passport/contracts";
+import { actionDef, serviceOf } from "../catalog";
 import { verifyPassportChain, verifyRequestSignature } from "../crypto/passport";
 import {
   appendTrace,
@@ -127,6 +128,16 @@ export async function verifyAndExecute(
   }
   if (!p.scope.allowed_resources.includes("*") && !p.scope.allowed_resources.includes(req.resource)) {
     reasons.push(`Resource '${req.resource}' not allowed`);
+  }
+  const def = actionDef(req.action);
+  if (!def) reasons.push(`Action '${req.action}' is not in the catalog`);
+  const params = def?.params.safeParse(req.params);
+  if (params && !params.success) {
+    const { path, message } = params.error.issues[0];
+    reasons.push(`Invalid details for '${req.action}': ${path.join(".")} ${message}`);
+  }
+  if (req.resource !== "*" && serviceOf(req.resource) !== req.provider) {
+    reasons.push(`Resource '${req.resource}' does not belong to '${req.provider}'`);
   }
   const over = overBudget(p, amount);
   if (over) reasons.push(over);

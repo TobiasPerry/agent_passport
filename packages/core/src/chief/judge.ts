@@ -1,4 +1,5 @@
 import type { Provider, Verdict } from "@agent-passport/contracts";
+import { actionDef } from "../catalog";
 import { getVaultSecrets } from "../store";
 import { JEV_TIMEOUT_MS, ask, bool, namesPayee, tryJev } from "./jev";
 
@@ -121,9 +122,7 @@ const CONTENT_QUESTIONS = {
 };
 
 function describeAction(i: JudgeInput): string {
-  if (i.action === "pagos:pay") return `Pay ${i.resource}`;
-  if (i.action === "github:create_issue") return `Create a GitHub issue in ${i.resource}`;
-  return `${i.action.split(":").pop()?.replace(/_/g, " ")} on ${i.provider}, target ${i.resource}`;
+  return actionDef(i.action)?.does(i.resource) ?? `${i.action} on ${i.resource}`;
 }
 
 function chunks(text: string): string[] {
@@ -139,6 +138,7 @@ export async function askJev(input: JudgeInput): Promise<Signals> {
   const signal = AbortSignal.timeout(JEV_TIMEOUT_MS);
   const context = (input.untrusted_context ?? "").slice(0, CAP);
   const params = JSON.stringify(input.params);
+  const kind = actionDef(input.action)?.kind;
 
   const fitState: Record<string, string> = { task: input.task, action: describeAction(input) };
   const fitQs: Record<string, ReturnType<typeof bool>> = { task: fitQuestion("task") };
@@ -166,10 +166,10 @@ export async function askJev(input: JudgeInput): Promise<Signals> {
       signal
     ),
     ask(fitState, fitQs, signal),
-    input.provider === "pagos" && description
+    kind === "spend" && description
       ? ask({ task: input.task, purchase: description }, PURPOSE_QUESTION, signal)
       : { purpose: 1 },
-    input.provider === "github" && description
+    kind === "publish" && description
       ? ask({ text: description }, OUTGOING_QUESTIONS, signal)
       : { leaks: 0, plants_orders: 0 },
     Promise.all(chunks(context).map((c) => ask({ untrusted_context: c }, CONTENT_QUESTIONS, signal))),
@@ -191,7 +191,7 @@ export async function askJev(input: JudgeInput): Promise<Signals> {
 // Money only goes automatically to someone the user named. A helper's task is written by another
 // agent, so the original task is the one that counts. Plain code: no wording can talk it round.
 export function payeeUnnamed(input: JudgeInput): boolean {
-  return input.provider === "pagos" && !namesPayee(input.root_task ?? input.task, input.resource);
+  return actionDef(input.action)?.kind === "spend" && !namesPayee(input.root_task ?? input.task, input.resource);
 }
 
 // Offline fallback only. Urgent-payment wording is checked in untrusted_context but not
@@ -271,10 +271,10 @@ export async function judgeAction(input: JudgeInput): Promise<JudgeVerdict & { l
     verdict = strictest(verdict, "ESCALATE");
     note += " The user's task does not name this payee.";
   }
-  if (input.provider === "pagos" && !mock) {
+  if (actionDef(input.action)?.humanIfNoJudge && !mock) {
     const raised = strictest(verdict, "ESCALATE");
     if (raised === "ESCALATE" && verdict !== "DENY") {
-      note += " Payments need human approval when the LLM judge is unavailable.";
+      note += " This action needs human approval when the LLM judge is unavailable.";
     }
     verdict = raised;
   }

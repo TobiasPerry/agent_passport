@@ -7,6 +7,7 @@ import type {
   Provider,
   TraceEvent,
 } from "@agent-passport/contracts";
+import { serviceOf } from "../catalog";
 import { intersectScope, isStrictSubset } from "../crypto/attenuation";
 import { signPassport, verifyPassportChain } from "../crypto/passport";
 import {
@@ -70,8 +71,12 @@ function spendLimitCents(task: string): number {
   return m ? Math.round(parseFloat((m[1] ?? m[2]).replace(/,/g, "")) * 100) : 0;
 }
 
-async function pickSets(task: string): Promise<{ sets: string[]; how: string }> {
-  const names = Object.keys(PERMISSION_SETS);
+async function pickSets(task: string, ceiling: CapabilityScope): Promise<{ sets: string[]; how: string }> {
+  // Only sets this agent could hold, so the list can grow without every task paying for it.
+  const names = Object.keys(PERMISSION_SETS).filter((n) =>
+    PERMISSION_SETS[n].actions.some((a) => ceiling.actions.includes(a))
+  );
+  if (!names.length) return { sets: [], how: "this agent can hold none" };
   const jev = await tryJev(() =>
     ask(
       { task },
@@ -98,19 +103,19 @@ async function pickSets(task: string): Promise<{ sets: string[]; how: string }> 
 }
 
 async function proposeScope(task: string, ceiling: CapabilityScope) {
-  const { sets, how } = await pickSets(task);
+  const { sets, how } = await pickSets(task, ceiling);
   const actions = [...new Set(sets.flatMap((n) => PERMISSION_SETS[n].actions))];
   const notes = [`Permission sets: ${sets.join(", ") || "none"} (${how}).`];
   const allowed_resources: string[] = [];
   let max_spend_cents = 0;
 
-  if (actions.some((a) => a.startsWith("github:"))) {
-    const repos = ceiling.allowed_resources.filter((r) => r.includes("/"));
-    const named = repos.filter((r) => task.toLowerCase().includes(r.toLowerCase()));
-    allowed_resources.push(...(named.length ? named : repos));
+  for (const service of providersOf(actions).filter((s) => s !== "pagos")) {
+    const own = ceiling.allowed_resources.filter((r) => serviceOf(r) === service);
+    const named = own.filter((r) => task.toLowerCase().includes(r.replace(`${service}:`, "").toLowerCase()));
+    allowed_resources.push(...(named.length ? named : own));
   }
   if (actions.includes("pagos:pay")) {
-    const merchants = ceiling.allowed_resources.filter((r) => r !== "*" && !r.includes("/"));
+    const merchants = ceiling.allowed_resources.filter((r) => r !== "*" && serviceOf(r) === "pagos");
     const named = merchants.filter((m) => namesPayee(task, m));
     max_spend_cents = spendLimitCents(task);
     if (!max_spend_cents) notes.push("No payments allowed: the task states no limit, e.g. 'up to $50'.");

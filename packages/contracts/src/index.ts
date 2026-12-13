@@ -6,7 +6,7 @@ import { z } from "zod";
 // Zero UI / Next.js dependencies — works headless in any JS/TS runtime.
 // ============================================================================
 
-export const ProviderSchema = z.enum(["github", "pagos"]);
+export const ProviderSchema = z.string().min(1); // a service in packages/core/src/catalog.ts
 export type Provider = z.infer<typeof ProviderSchema>;
 
 export const VerdictSchema = z.enum(["ALLOW", "ESCALATE", "DENY"]);

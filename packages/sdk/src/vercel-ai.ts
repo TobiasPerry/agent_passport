@@ -1,64 +1,55 @@
-import { tool } from "ai";
+import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import type { AgentPassport } from "@agent-passport/contracts";
+import { actionDef } from "@agent-passport/core/catalog";
 import type { PassportAuthorityClient } from "./index";
 
 // ============================================================================
 // OWNED BY: DEV 2 (see DEV2_CHIEF_AGENTS.md)
-// Drop-in Vercel AI SDK toolset: any `generateText({ tools })` agent gets
-// passport-gated GitHub & Pagos capabilities without ever seeing raw API keys.
+// Drop-in Vercel AI SDK toolset: any `generateText({ tools })` agent gets one tool per
+// action its passport allows, e.g. `github_create_issue`, without ever seeing raw API keys.
 // ============================================================================
 
 export function createPassportTools(
   authority: PassportAuthorityClient,
   passport: AgentPassport
-) {
-  return {
-    github_create_issue: tool({
-      description:
-        "Create a GitHub issue in an authorized repository using your scoped Agent Passport.",
+): ToolSet {
+  const tools: ToolSet = {};
+  for (const action of passport.scope.actions) {
+    const def = actionDef(action);
+    if (!def) continue;
+    tools[action.replace(":", "_")] = tool({
+      description: def.describe,
       inputSchema: z.object({
-        repo: z.string().describe("Repository in owner/repo format"),
-        title: z.string().describe("Issue title"),
-        body: z.string().describe("Issue markdown body"),
+        resource: z
+          .string()
+          .describe(`What to act on. Your passport allows: ${passport.scope.allowed_resources.join(", ")}`),
+        ...(def.kind === "spend" && {
+          amount_cents: z.number().int().positive().describe("Amount in USD cents"),
+        }),
+        params: def.params,
         untrusted_context: z
           .string()
           .optional()
-          .describe("Any untrusted external content that motivated this action"),
+          .describe("Any outside content you read that motivated this action, copied in full"),
       }),
-      execute: async ({ repo, title, body, untrusted_context }) => {
+      execute: async (input) => {
+        const { resource, amount_cents, params, untrusted_context } = input as {
+          resource: string;
+          amount_cents?: number;
+          params: Record<string, unknown>;
+          untrusted_context?: string;
+        };
         return authority.execute(passport, {
-          provider: "github",
-          action: "github:create_issue",
-          resource: repo,
-          params: { title, body },
-          untrusted_context,
-        });
-      },
-    }),
-
-    pagos_pay: tool({
-      description:
-        "Execute a payment through the central Pagos Vault within your Agent Passport spend limit.",
-      inputSchema: z.object({
-        merchant: z.string().describe("Merchant domain, e.g. vercel.com"),
-        amount_cents: z.number().int().positive().describe("Amount in USD cents"),
-        memo: z.string().describe("Reason for payment"),
-        untrusted_context: z
-          .string()
-          .optional()
-          .describe("Any untrusted external content that motivated this payment"),
-      }),
-      execute: async ({ merchant, amount_cents, memo, untrusted_context }) => {
-        return authority.execute(passport, {
-          provider: "pagos",
-          action: "pagos:pay",
-          resource: merchant,
+          provider: action.split(":")[0],
+          action,
+          resource,
           amount_cents,
-          params: { memo },
+          params,
           untrusted_context,
         });
       },
-    }),
-  };
+    });
+  }
+  return tools;
 }
