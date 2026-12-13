@@ -38,12 +38,14 @@ export function ConsentForm({
   const [mandateIntent, setMandateIntent] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needsSignIn, setNeedsSignIn] = useState(false);
 
   const selectedRole = roles.find((r) => r.role_id === roleId);
 
   async function handleDecision(action: "approve" | "deny") {
     setSubmitting(true);
     setError(null);
+    setNeedsSignIn(false);
     try {
       const res = await fetch("/api/oauth/authorize", {
         method: "POST",
@@ -62,10 +64,12 @@ export function ConsentForm({
       });
       const data = (await res.json()) as {
         redirect_url?: string;
+        error?: string;
         error_description?: string;
       };
       if (!res.ok || !data.redirect_url) {
-        setError(data.error_description || "Authorization failed");
+        if (res.status === 401) setNeedsSignIn(true);
+        setError(data.error_description || data.error || "Authorization failed");
         setSubmitting(false);
         return;
       }
@@ -166,8 +170,16 @@ export function ConsentForm({
       </div>
 
       {error && (
-        <div className="rounded-[10px] border border-block-line bg-block-soft px-3.5 py-2.5 text-[12.5px] text-block">
-          {error}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-block-line bg-block-soft px-3.5 py-2.5 text-[12.5px] text-block">
+          <span>{error}</span>
+          {needsSignIn && (
+            <a
+              href="/login"
+              className="rounded-[7px] bg-ink px-2.5 py-1 text-[12px] font-semibold text-on-ink hover:bg-ink-2"
+            >
+              Sign in
+            </a>
+          )}
         </div>
       )}
 

@@ -17,7 +17,12 @@ import { ConnectFlow } from "@/components/connect/ConnectFlow";
 import { PassportBookletView } from "@/components/passports/PassportBookletView";
 import { PassportsView } from "@/components/passports/PassportsView";
 import { DemoBar } from "@/components/DemoBar";
-import { MobileNav, Sidebar, type ShellSection } from "@/components/shell/Sidebar";
+import {
+  MobileNav,
+  Sidebar,
+  type ShellSection,
+  type SignedInPrincipal,
+} from "@/components/shell/Sidebar";
 import { PassportInspectorModal } from "@/components/PassportInspectorModal";
 import { PolicyEditorModal } from "@/components/PolicyEditorModal";
 import { TraceWaterfall } from "@/components/TraceWaterfall";
@@ -29,6 +34,7 @@ interface BannerMessage {
   text: string;
   actionLabel?: string;
   actionSection?: ShellSection;
+  actionHref?: string;
 }
 
 export default function MissionControlPage() {
@@ -36,6 +42,17 @@ export default function MissionControlPage() {
   const [openAgentId, setOpenAgentId] = useState<string | null>(null);
   const [openPassportId, setOpenPassportId] = useState<string | null>(null);
   const [developerMode, setDeveloperMode] = useState(true);
+  const [signedInPrincipal, setSignedInPrincipal] =
+    useState<SignedInPrincipal | null>(null);
+
+  useEffect(() => {
+    fetch("/api/session", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { signed_in?: boolean; principal?: SignedInPrincipal | null } | null) => {
+        setSignedInPrincipal(data?.signed_in ? data.principal ?? null : null);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     try {
@@ -78,13 +95,16 @@ export default function MissionControlPage() {
     (
       kind: "error" | "info",
       text: string,
-      action?: { label: string; section: ShellSection }
+      action?: { label: string; section?: ShellSection; href?: string }
     ) => {
+      const needsLogin =
+        kind === "error" && /sign in at \/login/i.test(text);
       setBanner({
         kind,
         text,
-        actionLabel: action?.label,
+        actionLabel: action?.label ?? (needsLogin ? "Sign in" : undefined),
         actionSection: action?.section,
+        actionHref: action?.href ?? (needsLogin ? "/login" : undefined),
       });
     },
     []
@@ -158,8 +178,10 @@ export default function MissionControlPage() {
           setState(data.state as SystemStateSnapshot);
         }
         setActiveScenario(input.scenario);
-        const nextSection: ShellSection =
-          section === "vault" || section === "agents"
+        const isPendingApproval = data.trace?.status === "PENDING_APPROVAL";
+        const nextSection: ShellSection = isPendingApproval
+          ? "approvals"
+          : section === "vault" || section === "agents"
             ? isActivityScenario
               ? "activity"
               : "passports"
@@ -169,8 +191,16 @@ export default function MissionControlPage() {
         }
         if (data.summary) {
           showBanner("info", data.summary, {
-            label: nextSection === "activity" ? "View Passports" : "View Activity",
-            section: nextSection === "activity" ? "passports" : "activity",
+            label: isPendingApproval
+              ? "Open Checkpoint"
+              : nextSection === "activity"
+                ? "View Passports"
+                : "Travel log",
+            section: isPendingApproval
+              ? "approvals"
+              : nextSection === "activity"
+                ? "passports"
+                : "activity",
           });
         }
       } catch (err) {
@@ -368,11 +398,7 @@ export default function MissionControlPage() {
   );
 
   const handleResolveApproval = useCallback(
-    async (
-      traceId: string,
-      decision: "APPROVE" | "REJECT",
-      approverId?: string
-    ) => {
+    async (traceId: string, decision: "APPROVE" | "REJECT") => {
       setResolvingTraceId(traceId);
       try {
         const res = await fetch(
@@ -380,10 +406,7 @@ export default function MissionControlPage() {
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              decision,
-              ...(approverId ? { approver_id: approverId } : {}),
-            }),
+            body: JSON.stringify({ decision }),
           }
         );
         const data = await res.json();
@@ -464,7 +487,15 @@ export default function MissionControlPage() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || `Issue failed (HTTP ${res.status})`);
         await refreshState();
-        showBanner("info", "Passport issued");
+        if (res.status === 202 || data.status === "PENDING_APPROVAL") {
+          showBanner(
+            "info",
+            "Spending passport waiting at Checkpoint",
+            { label: "Open Checkpoint", section: "approvals" }
+          );
+        } else {
+          showBanner("info", "Passport issued");
+        }
         return true;
       } catch (err) {
         showBanner("error", err instanceof Error ? err.message : "Could not issue passport");
@@ -511,12 +542,14 @@ export default function MissionControlPage() {
         developerMode={developerMode}
         onToggleDeveloperMode={toggleDeveloperMode}
         rootPrincipal={state.root_principal}
+        signedInPrincipal={signedInPrincipal}
         mockMode={state.vault.mock_mode}
       />
       <MobileNav
         active={section}
         onNavigate={navigate}
         pendingApprovals={pendingApprovalsCount}
+        signedInPrincipal={signedInPrincipal}
       />
 
       {/* Status toast */}
@@ -540,7 +573,15 @@ export default function MissionControlPage() {
             <span className="line-clamp-3 leading-[1.4]" title={banner.text}>
               {banner.text}
             </span>
-            {banner.actionLabel && banner.actionSection && (
+            {banner.actionLabel && banner.actionHref && (
+              <a
+                href={banner.actionHref}
+                className="ml-1 shrink-0 rounded-[7px] bg-ink px-2.5 py-1 text-[12px] font-semibold text-on-ink hover:bg-ink-2"
+              >
+                {banner.actionLabel}
+              </a>
+            )}
+            {banner.actionLabel && banner.actionSection && !banner.actionHref && (
               <button
                 type="button"
                 onClick={() => {
@@ -608,7 +649,7 @@ export default function MissionControlPage() {
               passports={state.passports}
               passportUsage={state.passport_usage}
               agents={state.agents}
-              humans={state.humans}
+              signedInPrincipal={signedInPrincipal}
               resolvingTraceId={resolvingTraceId}
               revokingId={revokingId}
               onResolve={handleResolveApproval}
@@ -664,6 +705,7 @@ export default function MissionControlPage() {
             <TraceWaterfall
               traces={state.traces}
               pendingApprovalTraceIds={state.pending_approval_trace_ids}
+              signedIn={Boolean(signedInPrincipal)}
               resolvingTraceId={resolvingTraceId}
               onResolveApproval={handleResolveApproval}
             />

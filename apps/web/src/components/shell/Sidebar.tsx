@@ -1,7 +1,7 @@
 "use client";
 
 // OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
-import { Activity, BookOpen, Bot, Check, Code2, Globe, Lock, Plus } from "lucide-react";
+import { Activity, BookOpen, Bot, Check, Code2, Globe, Lock, LogIn, Plus } from "lucide-react";
 
 export type ShellSection =
   | "passports"
@@ -13,6 +13,12 @@ export type ShellSection =
   | "agent"
   | "passport";
 
+export interface SignedInPrincipal {
+  principal_id: string;
+  display_name: string;
+  role_ids: string[];
+}
+
 interface SidebarProps {
   active: ShellSection;
   onNavigate: (section: ShellSection) => void;
@@ -21,6 +27,7 @@ interface SidebarProps {
   developerMode: boolean;
   onToggleDeveloperMode: () => void;
   rootPrincipal: string;
+  signedInPrincipal?: SignedInPrincipal | null;
   mockMode: boolean;
 }
 
@@ -46,9 +53,15 @@ export function Sidebar({
   developerMode,
   onToggleDeveloperMode,
   rootPrincipal,
+  signedInPrincipal = null,
   mockMode,
 }: SidebarProps) {
-  const who = principalLabel(rootPrincipal);
+  const who = signedInPrincipal
+    ? {
+        name: signedInPrincipal.display_name,
+        initials: signedInPrincipal.display_name.slice(0, 2).toUpperCase(),
+      }
+    : principalLabel(rootPrincipal);
   const inConnect = active === "connect";
   const navActive: ShellSection = active === "agent" ? "agents" : active === "passport" ? "passports" : active;
 
@@ -128,14 +141,31 @@ export function Sidebar({
             <span className="h-3 w-3 rounded-full bg-white" />
           </span>
         </button>
-        <div className="flex items-center gap-2.5 border-t border-line px-2.5 pt-3">
-          <span className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-surface-2 text-[12px] font-semibold">
-            {who.initials}
-          </span>
-          <span className="flex flex-col">
-            <span className="text-[13px] font-semibold">{who.name}</span>
-            <span className="text-[12px] text-muted">Personal vault</span>
-          </span>
+        <div className="border-t border-line px-2.5 pt-3">
+          {signedInPrincipal ? (
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-surface-2 text-[12px] font-semibold">
+                {who.initials}
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-[13px] font-semibold">{who.name}</span>
+                <a
+                  href="/login"
+                  className="text-[12px] text-muted underline-offset-2 hover:text-ink hover:underline"
+                >
+                  Switch / Sign out
+                </a>
+              </span>
+            </div>
+          ) : (
+            <a
+              href="/login"
+              className="flex h-9 w-full items-center justify-center gap-2 rounded-[8px] bg-ink px-3 text-[13px] font-semibold text-on-ink transition-colors hover:bg-ink-2"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span>Sign in to approve</span>
+            </a>
+          )}
         </div>
       </div>
     </aside>
@@ -147,19 +177,28 @@ export function MobileNav({
   active,
   onNavigate,
   pendingApprovals,
-}: Pick<SidebarProps, "active" | "onNavigate" | "pendingApprovals">) {
+  signedInPrincipal = null,
+}: Pick<SidebarProps, "active" | "onNavigate" | "pendingApprovals" | "signedInPrincipal">) {
   const navActive: ShellSection = active === "agent" ? "agents" : active === "passport" ? "passports" : active;
   return (
     <div className="sticky top-0 z-30 border-b border-line bg-canvas/95 backdrop-blur md:hidden">
       <div className="flex items-center justify-between px-4 py-3">
         <span className="text-[15px] font-semibold">Agent Passport</span>
-        <button
-          type="button"
-          onClick={() => onNavigate("connect")}
-          className="flex h-8 items-center gap-1.5 rounded-[8px] bg-ink px-2.5 text-[13px] font-semibold text-on-ink"
-        >
-          <Plus className="h-3.5 w-3.5" /> Connect
-        </button>
+        <div className="flex items-center gap-2">
+          <a
+            href="/login"
+            className="flex h-8 items-center rounded-[8px] border border-line px-2.5 text-[12.5px] font-medium text-ink hover:bg-surface"
+          >
+            {signedInPrincipal ? signedInPrincipal.display_name.split(" ")[0] : "Sign in"}
+          </a>
+          <button
+            type="button"
+            onClick={() => onNavigate("connect")}
+            className="flex h-8 items-center gap-1.5 rounded-[8px] bg-ink px-2.5 text-[13px] font-semibold text-on-ink"
+          >
+            <Plus className="h-3.5 w-3.5" /> Connect
+          </button>
+        </div>
       </div>
       <div className="flex gap-1 overflow-x-auto px-3 pb-2">
         {NAV.map(({ id, label }) => (

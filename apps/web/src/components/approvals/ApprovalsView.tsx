@@ -1,15 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, Check, UserCheck } from "lucide-react";
+import { AlertCircle, Check, LogIn, UserCheck } from "lucide-react";
 import type {
   AgentPassport,
   AgentProfile,
-  HumanPrincipal,
   PassportUsage,
   TraceEvent,
 } from "@agent-passport/contracts";
 import { AgentAvatar } from "@/components/AgentAvatar";
+import type { SignedInPrincipal } from "@/components/shell/Sidebar";
 import { getAgentMeta } from "@/lib/agentMeta";
 
 interface ApprovalsViewProps {
@@ -18,14 +18,10 @@ interface ApprovalsViewProps {
   passports: AgentPassport[];
   passportUsage?: Record<string, PassportUsage>;
   agents: AgentProfile[];
-  humans?: HumanPrincipal[];
+  signedInPrincipal?: SignedInPrincipal | null;
   resolvingTraceId: string | null;
   revokingId: string | null;
-  onResolve: (
-    traceId: string,
-    decision: "APPROVE" | "REJECT",
-    approverId?: string
-  ) => Promise<void>;
+  onResolve: (traceId: string, decision: "APPROVE" | "REJECT") => Promise<void>;
   onFreeze: (passportId: string, rollback?: boolean) => Promise<void>;
 }
 
@@ -38,6 +34,7 @@ function verb(action?: string) {
   const a = action ?? "";
   const tail = a.split(":")[1] ?? a;
   if (tail === "pay") return "Pay";
+  if (tail === "issue_passport") return "Issue spending passport";
   return tail
     .replace(/_/g, " ")
     .replace(/^\w/, (c) => c.toUpperCase());
@@ -45,26 +42,13 @@ function verb(action?: string) {
 
 function headline(t: TraceEvent) {
   const amount = money(t.amount_cents);
+  if (t.event_type === "MINT" || t.action === "authority:issue_passport") {
+    return amount
+      ? `Issue passport · up to ${amount}`
+      : `Issue passport for ${t.agent_id}`;
+  }
   if (t.action?.endsWith(":pay") && amount) return `Pay ${amount} to ${t.resource ?? "a vendor"}`;
   return `${verb(t.action)}${t.resource ? ` · ${t.resource}` : ""}`;
-}
-
-/** Turn Layer 1 reasons into plain language: cents → dollars, drop internal ids. */
-function humanizeReason(reason: string) {
-  const over = reason.match(/Total of (\d+)c exceeds human_approval_above_cents \((\d+)c\)/);
-  if (over) return `Over the ${money(Number(over[2]))} ask-first limit`;
-  return reason
-    .replace(/\s*(on|for|in) (passport )?'pp_[^']+'/g, "")
-    .replace(/(\d+)c\b/g, (_, c: string) => money(Number(c)) ?? c)
-    .replace(/human_approval_above_cents/g, "ask-first limit")
-    .replace(/_/g, " ");
-}
-
-function timeLeft(ms: number) {
-  const min = Math.floor(ms / 60000);
-  if (min >= 60) return `${Math.round(min / 60)} h`;
-  if (min >= 1) return `${min} min`;
-  return "under a minute";
 }
 
 function ago(ts: number, now: number) {
@@ -82,25 +66,13 @@ export function ApprovalsView({
   passports,
   passportUsage = {},
   agents,
-  humans = [],
+  signedInPrincipal = null,
   resolvingTraceId,
   revokingId,
   onResolve,
   onFreeze,
 }: ApprovalsViewProps) {
   const [tab, setTab] = useState<"waiting" | "decided">("waiting");
-  const approvers = useMemo(() => {
-    const eligible = humans.filter((h) => !h.role_ids.every((r) => r === "human_auditor"));
-    return eligible.length > 0
-      ? eligible
-      : [
-          { principal_id: "human:tobias", display_name: "Tobias (Root Admin)", role_ids: ["human_admin"], status: "ACTIVE" as const },
-          { principal_id: "human:alice", display_name: "Alice (Security Approver)", role_ids: ["human_approver"], status: "ACTIVE" as const },
-        ];
-  }, [humans]);
-  const [activeApproverId, setActiveApproverId] = useState(
-    approvers[0]?.principal_id ?? "human:tobias"
-  );
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -113,7 +85,14 @@ export function ApprovalsView({
     [traces, pendingTraceIds]
   );
   const decided = useMemo(
-    () => traces.filter((t) => t.event_type === "APPROVE").slice(0, 20),
+    () =>
+      traces
+        .filter(
+          (t) =>
+            t.event_type === "APPROVE" ||
+            (t.event_type === "MINT" && Boolean(t.ref_trace_id) && t.status !== "PENDING_APPROVAL")
+        )
+        .slice(0, 20),
     [traces]
   );
 
@@ -128,27 +107,30 @@ export function ApprovalsView({
           <h1 className="text-[34px] font-semibold leading-[1.1] tracking-[-0.03em] md:text-[40px]">Checkpoint</h1>
           <p className="text-[16px] leading-6 text-muted">
             {pending.length === 0
-              ? "Nothing is waiting on you. When an agent needs a yes, it shows up here."
-              : `Your agents are paused on ${pending.length} ${pending.length === 1 ? "request" : "requests"}. Nothing happens until you decide.`}
+              ? "Nothing is waiting on you. When an agent requests a spending passport or a high-risk action, it pauses here."
+              : `Your agents are paused on ${pending.length} ${pending.length === 1 ? "request" : "requests"}. Nothing happens until a signed-in person decides.`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Approver switcher for multi-human dual-approval quorum */}
-          <label className="inline-flex items-center gap-1.5 rounded-[10px] border border-line bg-canvas px-2.5 py-1.5 text-[12px] text-muted">
-            <UserCheck className="h-3.5 w-3.5 text-ink" />
-            <span>Acting as</span>
-            <select
-              value={activeApproverId}
-              onChange={(e) => setActiveApproverId(e.target.value)}
-              className="bg-transparent font-semibold text-ink focus:outline-none"
+          {signedInPrincipal ? (
+            <a
+              href="/login"
+              className="inline-flex items-center gap-1.5 rounded-[10px] border border-line bg-canvas px-3 py-1.5 text-[12px] text-muted transition-colors hover:bg-surface hover:text-ink"
+              title="Switch human approver (e.g. for 2-person quorum)"
             >
-              {approvers.map((h) => (
-                <option key={h.principal_id} value={h.principal_id}>
-                  {h.display_name}
-                </option>
-              ))}
-            </select>
-          </label>
+              <UserCheck className="h-3.5 w-3.5 text-ink" />
+              <span className="font-semibold text-ink">{signedInPrincipal.display_name}</span>
+              <span className="text-faint">· Switch</span>
+            </a>
+          ) : (
+            <a
+              href="/login"
+              className="inline-flex items-center gap-1.5 rounded-[10px] bg-ink px-3 py-1.5 text-[12.5px] font-semibold text-on-ink hover:bg-ink-2"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span>Sign in to approve</span>
+            </a>
+          )}
 
           <div className="flex items-center gap-1 rounded-[10px] bg-surface p-1 text-[13px] font-semibold" role="tablist">
             {(["waiting", "decided"] as const).map((id) => (
@@ -178,10 +160,10 @@ export function ApprovalsView({
             <Check className="h-5 w-5" />
           </span>
           <span className="text-[16px] font-semibold">{tab === "waiting" ? "All clear" : "No decisions yet"}</span>
-          <span className="max-w-[360px] text-[14px] text-muted">
+          <span className="max-w-[380px] text-[14px] text-muted">
             {tab === "waiting"
-              ? "When an agent wants something above its limits, like a large payment or a dual-approval action, it pauses here."
-              : "Requests you approve or deny will be listed here."}
+              ? "When an agent requests a spending passport or wants something above its limits, it pauses and waits here."
+              : "Requests you approve or deny will be recorded here with the approver's identity."}
           </span>
         </div>
       ) : (
@@ -190,14 +172,14 @@ export function ApprovalsView({
             {list.map((t) => {
               const meta = getAgentMeta(t.agent_id, agents.find((a) => a.agent_id === t.agent_id)?.display_name);
               const isSel = selected?.trace_id === t.trace_id;
-              const outcome =
-                t.event_type === "APPROVE"
-                  ? t.status === "BLOCKED"
-                    ? "Denied"
-                    : t.status === "PENDING_APPROVAL"
-                      ? "Partial quorum"
-                      : "Approved"
-                  : null;
+              const isDecided = tab === "decided";
+              const outcome = isDecided
+                ? t.status === "BLOCKED"
+                  ? "Denied"
+                  : t.status === "PENDING_APPROVAL"
+                    ? "Partial quorum"
+                    : "Approved"
+                : null;
               return (
                 <li key={t.trace_id}>
                   <button
@@ -228,9 +210,11 @@ export function ApprovalsView({
                         )}
                       </span>
                       <span className="truncate text-[15px] font-semibold leading-5">{headline(t)}</span>
-                      {t.semantic?.explanation && (
+                      {t.semantic?.explanation ? (
                         <span className="line-clamp-1 text-[13px] leading-[18px] text-muted">{t.semantic.explanation}</span>
-                      )}
+                      ) : t.deterministic.reasons[0] ? (
+                        <span className="line-clamp-1 text-[13px] leading-[18px] text-muted">{t.deterministic.reasons[0]}</span>
+                      ) : null}
                     </span>
                   </button>
                 </li>
@@ -245,7 +229,7 @@ export function ApprovalsView({
               passport={passports.find((p) => p.passport_id === selected.passport_id) ?? null}
               usage={passportUsage[selected.passport_id]}
               agent={agents.find((a) => a.agent_id === selected.agent_id) ?? null}
-              approverId={activeApproverId}
+              signedIn={Boolean(signedInPrincipal)}
               waiting={tab === "waiting"}
               now={now}
               resolving={resolvingTraceId === selected.trace_id}
@@ -265,7 +249,7 @@ function ApprovalDetail({
   passport,
   usage,
   agent,
-  approverId,
+  signedIn,
   waiting,
   now,
   resolving,
@@ -277,20 +261,17 @@ function ApprovalDetail({
   passport: AgentPassport | null;
   usage?: PassportUsage;
   agent: AgentProfile | null;
-  approverId: string;
+  signedIn: boolean;
   waiting: boolean;
   now: number;
   resolving: boolean;
   freezing: boolean;
-  onResolve: (
-    traceId: string,
-    decision: "APPROVE" | "REJECT",
-    approverId?: string
-  ) => Promise<void>;
+  onResolve: (traceId: string, decision: "APPROVE" | "REJECT") => Promise<void>;
   onFreeze: (passportId: string, rollback?: boolean) => Promise<void>;
 }) {
   const agentName = getAgentMeta(trace.agent_id, agent?.display_name).name;
   const rules = passport?.house_rules ?? agent?.house_rules ?? [];
+  const isMint = trace.event_type === "MINT" || trace.action === "authority:issue_passport";
   const isPay = trace.action?.endsWith(":pay") ?? false;
   const amount = money(trace.amount_cents);
   const cap = passport?.scope.max_spend_cents;
@@ -310,26 +291,38 @@ function ApprovalDetail({
         <span className="flex items-center gap-2.5">
           <AgentAvatar agentId={trace.agent_id} size={28} />
           <span className="text-[15px] font-semibold">
-            {agentName} {isPay ? "wants to make a payment" : "wants your OK"}
+            {isMint
+              ? `${agentName} wants a spending passport`
+              : isPay
+                ? `${agentName} wants to make a payment`
+                : `${agentName} wants your OK`}
           </span>
         </span>
         {waiting && (
           <span className="flex items-center gap-2 rounded-full bg-ask-soft px-3 py-1.5 text-[13px] font-semibold text-ask-ink">
             <span className="h-[7px] w-[7px] rounded-full bg-ask" />
             {agentName} is paused
-            {msLeft !== null && msLeft > 0 ? ` · passport ends in ${timeLeft(msLeft)}` : ""}
+            {msLeft !== null && msLeft > 0 ? ` · ${Math.floor(msLeft / 60000)}:${String(Math.floor((msLeft % 60000) / 1000)).padStart(2, "0")} left` : ""}
           </span>
         )}
       </div>
 
       <div className="mt-7 flex flex-col gap-1.5">
         <span className="text-[48px] font-semibold leading-none tracking-[-0.04em] md:text-[72px]">
-          {isPay && amount ? amount : verb(trace.action)}
+          {(isPay || isMint) && amount ? amount : verb(trace.action)}
         </span>
         <span className="text-[16px] text-muted">
-          {isPay ? "to " : "on "}
-          <span className="font-semibold text-ink">{trace.resource ?? "—"}</span>
-          {trace.action ? <span className="font-mono text-[13px]"> · {trace.action}</span> : null}
+          {isMint ? (
+            <>
+              spending cap on new passport for <span className="font-semibold text-ink">{agentName}</span>
+            </>
+          ) : (
+            <>
+              {isPay ? "to " : "on "}
+              <span className="font-semibold text-ink">{trace.resource ?? "—"}</span>
+              {trace.action ? <span className="font-mono text-[13px]"> · {trace.action}</span> : null}
+            </>
+          )}
         </span>
       </div>
 
@@ -341,7 +334,7 @@ function ApprovalDetail({
       )}
 
       <div className="mt-7 grid grid-cols-1 gap-8 sm:grid-cols-2">
-        {cap !== undefined && (
+        {cap !== undefined && !isMint && (
           <div className="flex flex-col gap-2.5">
             <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">Budget on this passport</span>
             <div className="flex h-2 overflow-hidden rounded-full bg-surface-2">
@@ -354,11 +347,7 @@ function ApprovalDetail({
               {left !== null ? (
                 <>
                   <span className="font-semibold text-ink">{money(Math.max(0, left))} left</span> of {money(cap)}
-                  {waiting
-                    ? alreadySpent > 0
-                      ? ` (${money(alreadySpent)} already spent)`
-                      : " if you approve"
-                    : ""}
+                  {alreadySpent > 0 ? ` (${money(alreadySpent)} already spent)` : " if you approve"}
                 </>
               ) : (
                 <>Limit {money(cap)}</>
@@ -366,21 +355,12 @@ function ApprovalDetail({
             </span>
           </div>
         )}
-        {!waiting ? (
-          <div className="flex flex-col gap-2.5">
-            <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">Decision</span>
-            <span className={`text-[16px] font-semibold ${trace.status === "BLOCKED" ? "text-block" : "text-ink"}`}>
-              {trace.status === "BLOCKED" ? "Denied" : trace.status === "PENDING_APPROVAL" ? "Waiting for more approvers" : "Approved and run"}
-            </span>
-            <span className="text-[13px] text-muted">{new Date(trace.timestamp).toLocaleString()}</span>
-          </div>
-        ) : (
         <div className="flex flex-col gap-2.5">
           <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">Why you&apos;re being asked</span>
-          {(reasons.length ? reasons : ["This action needs a person to approve it"]).map((r) => (
+          {(reasons.length ? reasons : ["This request needs a person to approve it"]).map((r) => (
             <span key={r} className="flex items-start gap-2 text-[14px] leading-5">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ask" />
-              {humanizeReason(r)}
+              {r}
             </span>
           ))}
           {rules.length > 0 && (
@@ -389,7 +369,6 @@ function ApprovalDetail({
             </span>
           )}
         </div>
-        )}
       </div>
 
       {passport && (
@@ -399,33 +378,58 @@ function ApprovalDetail({
         </div>
       )}
 
+      {trace.actor_id && !waiting && (
+        <div className="mt-5 text-[13px] text-muted">
+          Recorded under <span className="font-mono font-medium text-ink">{trace.actor_id}</span>
+          {trace.auth_method ? ` (${trace.auth_method})` : ""}
+        </div>
+      )}
+
       {waiting && (
         <div className="mt-8 flex flex-wrap items-center gap-3 border-t border-line pt-6 lg:mt-auto">
-          <button
-            type="button"
-            disabled={resolving}
-            onClick={() => onResolve(trace.trace_id, "APPROVE", approverId)}
-            className="flex h-[46px] items-center rounded-[10px] bg-ink px-[22px] text-[15px] font-semibold text-on-ink hover:bg-ink-2 disabled:opacity-60"
-          >
-            {resolving ? "Working…" : isPay && amount ? `Approve ${amount}` : "Approve"}
-          </button>
-          <button
-            type="button"
-            disabled={resolving}
-            onClick={() => onResolve(trace.trace_id, "REJECT", approverId)}
-            className="flex h-[46px] items-center rounded-[10px] border border-line px-5 text-[15px] font-semibold hover:bg-surface disabled:opacity-60"
-          >
-            Deny
-          </button>
-          {passport && (
-            <button
-              type="button"
-              disabled={freezing}
-              onClick={() => onFreeze(passport.passport_id, true)}
-              className="ml-auto text-[14px] font-semibold text-block hover:underline disabled:opacity-60"
+          {!signedIn ? (
+            <a
+              href="/login"
+              className="flex h-[46px] items-center gap-2 rounded-[10px] bg-ink px-[22px] text-[15px] font-semibold text-on-ink hover:bg-ink-2"
             >
-              {freezing ? "Revoking…" : `Revoke & undo · ${agentName}`}
-            </button>
+              <LogIn className="h-4 w-4" />
+              <span>Sign in to approve or deny</span>
+            </a>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={resolving}
+                onClick={() => onResolve(trace.trace_id, "APPROVE")}
+                className="flex h-[46px] items-center rounded-[10px] bg-ink px-[22px] text-[15px] font-semibold text-on-ink hover:bg-ink-2 disabled:opacity-60"
+              >
+                {resolving
+                  ? "Working…"
+                  : isMint
+                    ? "Approve & Issue Passport"
+                    : isPay && amount
+                      ? `Approve ${amount}`
+                      : "Approve"}
+              </button>
+              <button
+                type="button"
+                disabled={resolving}
+                onClick={() => onResolve(trace.trace_id, "REJECT")}
+                className="flex h-[46px] items-center rounded-[10px] border border-line px-5 text-[15px] font-semibold hover:bg-surface disabled:opacity-60"
+              >
+                Deny
+              </button>
+              {passport && (
+                <button
+                  type="button"
+                  disabled={freezing}
+                  onClick={() => onFreeze(passport.passport_id, true)}
+                  className="ml-auto text-[14px] font-semibold text-block hover:underline disabled:opacity-60"
+                >
+                  {freezing ? "Revoking…" : `Revoke & undo · ${agentName}`}
+                </button>
+              )}
+            </>
           )}
         </div>
       )}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
   Cpu,
   ExternalLink,
   Loader2,
+  Lock,
   ShieldAlert,
   ShieldCheck,
   Snowflake,
@@ -19,11 +20,16 @@ import type { TraceEvent } from "@agent-passport/contracts";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { getAgentMeta } from "@/lib/agentMeta";
 
-// OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
+interface AuditStatus {
+  intact: boolean;
+  checked: number;
+  broken?: string;
+}
 
 interface TraceWaterfallProps {
   traces: TraceEvent[];
   pendingApprovalTraceIds: string[];
+  signedIn?: boolean;
   resolvingTraceId: string | null;
   onResolveApproval: (
     traceId: string,
@@ -141,11 +147,50 @@ function humanSubtitle(trace: TraceEvent): string {
 export function TraceWaterfall({
   traces,
   pendingApprovalTraceIds,
+  signedIn = false,
   resolvingTraceId,
   onResolveApproval,
 }: TraceWaterfallProps) {
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [auditStatus, setAuditStatus] = useState<AuditStatus | null>(null);
+  const [requestTexts, setRequestTexts] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!signedIn) {
+      setAuditStatus(null);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/audit", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            log?: { intact?: boolean; checked?: number; problems?: string[] };
+            events?: Array<{ trace_id: string; request_text?: string }>;
+          } | null
+        ) => {
+          if (cancelled || !data?.log) return;
+          setAuditStatus({
+            intact: Boolean(data.log.intact),
+            checked: data.log.checked ?? data.events?.length ?? traces.length,
+            broken: data.log.problems?.[0],
+          });
+          if (Array.isArray(data.events)) {
+            const map: Record<string, string> = {};
+            for (const ev of data.events) {
+              if (ev.request_text) map[ev.trace_id] = ev.request_text;
+            }
+            setRequestTexts(map);
+          }
+        }
+      )
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [signedIn, traces.length]);
 
   const pendingSet = new Set(pendingApprovalTraceIds);
   const pendingCount = traces.filter((t) => pendingSet.has(t.trace_id)).length;
@@ -172,6 +217,21 @@ export function TraceWaterfall({
             <h1 className="text-[26px] font-semibold tracking-[-0.03em] text-ink">
               Travel log
             </h1>
+            {auditStatus && (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                  auditStatus.intact
+                    ? "border-line bg-surface text-ink"
+                    : "border-block-line bg-block-soft text-block"
+                }`}
+                title="Tamper-evident hash-chained Ed25519 audit log verified via /api/audit"
+              >
+                <Lock className="h-3 w-3" />
+                {auditStatus.intact
+                  ? `Sealed log · ${auditStatus.checked} verified`
+                  : "Audit log tampered"}
+              </span>
+            )}
             {pendingCount > 0 && (
               <span className="rounded-full bg-ask-soft px-2.5 py-0.5 text-[12px] font-medium tabular-nums text-ask-ink">
                 {pendingCount} to approve
@@ -381,10 +441,36 @@ export function TraceWaterfall({
                           <span className="break-all">
                             {trace.event_type} · {trace.passport_id}
                           </span>
-                          {trace.resource && (
-                            <span className="break-all">{trace.resource}</span>
-                          )}
+                          <span className="flex flex-wrap items-center gap-2">
+                            {trace.actor_id && (
+                              <span className="text-ink">
+                                actor:{trace.actor_id}
+                                {trace.auth_method ? ` (${trace.auth_method})` : ""}
+                              </span>
+                            )}
+                            {trace.proof?.verified && (
+                              <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] text-ink">
+                                proof verified ✓
+                              </span>
+                            )}
+                            {trace.ref_trace_id && (
+                              <span>ref:{trace.ref_trace_id.slice(0, 12)}</span>
+                            )}
+                            {trace.resource && (
+                              <span className="break-all">{trace.resource}</span>
+                            )}
+                          </span>
                         </div>
+                        {requestTexts[trace.trace_id] && (
+                          <div className="border-b border-line bg-canvas/60 px-3.5 py-2">
+                            <div className="font-mono text-[10px] uppercase tracking-[0.08em] text-faint">
+                              Signed request payload (sealed)
+                            </div>
+                            <pre className="mt-1 max-h-24 overflow-auto font-mono text-[11px] text-muted">
+                              {requestTexts[trace.trace_id]}
+                            </pre>
+                          </div>
+                        )}
 
                         <div className="px-3.5 py-3">
                           <div className="flex items-center justify-between gap-2 text-[12.5px]">
