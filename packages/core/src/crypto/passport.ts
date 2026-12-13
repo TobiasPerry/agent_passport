@@ -1,56 +1,288 @@
+import crypto from "node:crypto";
 import type { AgentPassport, ExecutionRequest } from "@agent-passport/contracts";
+import { isStrictSubset } from "./attenuation";
 
 // ============================================================================
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
-// Implement real Node `crypto` Ed25519 keygen, canonical signing, and chain verification.
+// Real Node `crypto` Ed25519 keygen, canonical signing, and chain verification.
 // ============================================================================
 
+const MAX_CHAIN_DEPTH = 16;
+const ED25519_SIG_BYTES = 64;
+
+function canonicalizeValue(value: unknown): unknown {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) =>
+      item === undefined ? null : canonicalizeValue(item)
+    );
+  }
+  const record = value as Record<string, unknown>;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(record).sort()) {
+    const val = record[key];
+    if (val !== undefined) {
+      sorted[key] = canonicalizeValue(val);
+    }
+  }
+  return sorted;
+}
+
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(canonicalizeValue(value));
+}
+
+/**
+ * Strips mutable `status` across the passport and any embedded `parent_passport`
+ * so marking an ancestor or leaf REVOKED/QUARANTINED never breaks historical
+ * cryptographic verification, while still binding the child to the parent's
+ * signature and immutable fields.
+ */
+function sanitizePassportForSigning(
+  passport: Omit<AgentPassport, "signature"> & { signature?: string },
+  excludeTopSignature: boolean
+): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(passport)) {
+    if (key === "status") continue;
+    if (excludeTopSignature && key === "signature") continue;
+    if (val === undefined) continue;
+    if (key === "parent_passport" && val !== null && typeof val === "object") {
+      sanitized[key] = sanitizePassportForSigning(
+        val as AgentPassport,
+        false
+      );
+    } else {
+      sanitized[key] = val;
+    }
+  }
+  return sanitized;
+}
+
+function canonicalPassportBytes(
+  payload: Omit<AgentPassport, "signature"> & { signature?: string }
+): Buffer {
+  const sanitized = sanitizePassportForSigning(payload, true);
+  return Buffer.from(canonicalJson(sanitized), "utf8");
+}
+
+function canonicalExecutionRequestBytes(
+  payload: Omit<ExecutionRequest, "request_signature"> & {
+    request_signature?: string;
+  }
+): Buffer {
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(payload)) {
+    if (key === "request_signature") continue;
+    if (val === undefined) continue;
+    if (key === "passport" && val !== null && typeof val === "object") {
+      // Keep passport.signature intact, exclude mutable `status` recursively.
+      sanitized[key] = sanitizePassportForSigning(
+        val as AgentPassport,
+        false
+      );
+    } else {
+      sanitized[key] = val;
+    }
+  }
+  return Buffer.from(canonicalJson(sanitized), "utf8");
+}
+
+function importPublicKey(pubkey: string): crypto.KeyObject {
+  if (pubkey.includes("BEGIN PUBLIC KEY")) {
+    return crypto.createPublicKey({ key: pubkey, format: "pem" });
+  }
+  return crypto.createPublicKey({
+    key: Buffer.from(pubkey, "base64"),
+    format: "der",
+    type: "spki",
+  });
+}
+
+function importPrivateKey(privkey: string): crypto.KeyObject {
+  if (privkey.includes("BEGIN PRIVATE KEY")) {
+    return crypto.createPrivateKey({ key: privkey, format: "pem" });
+  }
+  return crypto.createPrivateKey({
+    key: Buffer.from(privkey, "base64"),
+    format: "der",
+    type: "pkcs8",
+  });
+}
+
+function verifyEd25519(
+  data: Buffer,
+  signatureBase64: string,
+  pubkeyBase64: string
+): boolean {
+  if (!signatureBase64 || !pubkeyBase64) return false;
+  try {
+    const sigBuf = Buffer.from(signatureBase64, "base64");
+    if (sigBuf.length !== ED25519_SIG_BYTES) return false;
+    const keyObj = importPublicKey(pubkeyBase64);
+    if (keyObj.asymmetricKeyType !== "ed25519") return false;
+    return crypto.verify(null, data, keyObj, sigBuf);
+  } catch {
+    return false;
+  }
+}
+
 export function generateAgentKeypair(): { pubkey: string; privkey: string } {
-  // TODO(dev1): Replace with crypto.generateKeyPairSync("ed25519", ...)
-  const id = Math.random().toString(36).slice(2, 10);
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519", {
+    publicKeyEncoding: { type: "spki", format: "der" },
+    privateKeyEncoding: { type: "pkcs8", format: "der" },
+  });
   return {
-    pubkey: `stub_pub_${id}`,
-    privkey: `stub_priv_${id}`,
+    pubkey: publicKey.toString("base64"),
+    privkey: privateKey.toString("base64"),
   };
 }
 
 export function signPassport(
   payload: Omit<AgentPassport, "signature">,
-  _issuerPrivkey: string
+  issuerPrivkey: string
 ): AgentPassport {
-  // TODO(dev1): Canonicalize payload (excluding signature & mutable status) and sign with Ed25519.
+  const keyObj = importPrivateKey(issuerPrivkey);
+  const data = canonicalPassportBytes(payload);
+  const signature = crypto.sign(null, data, keyObj).toString("base64");
   return {
     ...payload,
-    signature: `stub_sig_${payload.passport_id}`,
+    signature,
   };
 }
 
 export function signExecutionRequest(
   payload: Omit<ExecutionRequest, "request_signature">,
-  _agentPrivkey: string
+  agentPrivkey: string
 ): string {
-  // TODO(dev1): Canonicalize request payload and sign with subject agent's Ed25519 private key.
-  return `stub_req_sig_${payload.passport.passport_id}_${payload.action}`;
+  const keyObj = importPrivateKey(agentPrivkey);
+  const data = canonicalExecutionRequestBytes(payload);
+  return crypto.sign(null, data, keyObj).toString("base64");
 }
 
 export function verifyPassportChain(
-  _passport: AgentPassport,
-  _rootPubkey: string
+  passport: AgentPassport,
+  rootPubkey: string
 ): {
   valid: boolean;
   depth: number;
   reasons: string[];
 } {
-  // TODO(dev1): Recursively verify every Ed25519 signature back to rootPubkey,
-  // check expiration at every hop, and check isStrictSubset(child.scope, parent.scope).
+  const reasons: string[] = [];
+  const visited = new Set<string>();
+  const now = Date.now();
+  let depth = 0;
+
+  let current: AgentPassport | undefined = passport;
+
+  while (current) {
+    depth += 1;
+
+    if (depth > MAX_CHAIN_DEPTH) {
+      reasons.push(`Passport chain exceeds maximum depth (${MAX_CHAIN_DEPTH})`);
+      break;
+    }
+
+    if (!current.passport_id) {
+      reasons.push(`Hop ${depth} is missing passport_id`);
+      break;
+    }
+
+    if (visited.has(current.passport_id)) {
+      reasons.push(
+        `Cycle detected in passport chain at '${current.passport_id}'`
+      );
+      break;
+    }
+    visited.add(current.passport_id);
+
+    // 1. Expiration check at every hop: expires_at MUST be strictly in the future
+    if (!Number.isFinite(current.expires_at) || current.expires_at <= now) {
+      reasons.push(`Passport '${current.passport_id}' has expired`);
+    }
+
+    const parent: AgentPassport | undefined = current.parent_passport;
+
+    if (parent) {
+      // 2a. Parent linkage consistency
+      if (
+        current.parent_passport_id &&
+        current.parent_passport_id !== parent.passport_id
+      ) {
+        reasons.push(
+          `Passport '${current.passport_id}' parent_passport_id ('${current.parent_passport_id}') does not match embedded parent ('${parent.passport_id}')`
+        );
+      }
+
+      // 2b. Verify child signature against parent's subject_pubkey
+      const sigOk = verifyEd25519(
+        canonicalPassportBytes(current),
+        current.signature,
+        parent.subject_pubkey
+      );
+      if (!sigOk) {
+        reasons.push(
+          `Invalid Ed25519 signature on '${current.passport_id}' by parent '${parent.passport_id}'`
+        );
+      }
+
+      // 2c. Monotonic expiration: child cannot outlive parent
+      if (current.expires_at > parent.expires_at) {
+        reasons.push(
+          `Passport '${current.passport_id}' expiration (${current.expires_at}) exceeds parent '${parent.passport_id}' expiration (${parent.expires_at})`
+        );
+      }
+
+      // 2d. Strict scope attenuation: child.scope MUST be a subset of parent.scope
+      const subset = isStrictSubset(current.scope, parent.scope);
+      if (!subset.ok) {
+        for (const r of subset.reasons) {
+          reasons.push(
+            `Scope escalation on '${current.passport_id}' vs parent '${parent.passport_id}': ${r}`
+          );
+        }
+      }
+    } else {
+      // Root hop: cannot claim a parent_passport_id without embedding parent_passport
+      if (current.parent_passport_id) {
+        reasons.push(
+          `Delegated passport '${current.passport_id}' references parent '${current.parent_passport_id}' but is missing embedded parent_passport`
+        );
+      }
+
+      // Verify root-issued passport signature against rootPubkey
+      const sigOk = verifyEd25519(
+        canonicalPassportBytes(current),
+        current.signature,
+        rootPubkey
+      );
+      if (!sigOk) {
+        reasons.push(
+          `Invalid root Ed25519 signature on '${current.passport_id}'`
+        );
+      }
+    }
+
+    current = parent;
+  }
+
+  if (depth === 0) {
+    reasons.push("Missing passport");
+  }
+
   return {
-    valid: false,
-    depth: 1,
-    reasons: ["TODO(dev1): verifyPassportChain not yet implemented"],
+    valid: reasons.length === 0,
+    depth,
+    reasons,
   };
 }
 
-export function verifyRequestSignature(_req: ExecutionRequest): boolean {
-  // TODO(dev1): Verify req.request_signature against req.passport.subject_pubkey.
-  return false;
+export function verifyRequestSignature(req: ExecutionRequest): boolean {
+  if (!req || !req.passport || !req.passport.subject_pubkey || !req.request_signature) {
+    return false;
+  }
+  const data = canonicalExecutionRequestBytes(req);
+  return verifyEd25519(data, req.request_signature, req.passport.subject_pubkey);
 }
