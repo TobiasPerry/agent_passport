@@ -36,7 +36,7 @@ try {
   await check("1_mint approved with scoped passport", () => {
     assert.equal(beat1.trace.status, "APPROVED");
     const p = beat1.state.passports.at(-1);
-    assert.deepEqual([...p.scope.actions].sort(), ["github:create_issue", "github:read_repo", "pagos:pay"]);
+    assert.deepEqual([...p.scope.actions].sort(), ["github:create_issue", "github:list_files", "github:list_issues", "github:read_file", "github:read_repo", "pagos:pay"]);
     assert.equal(p.scope.max_spend_cents, 20000);
   });
 

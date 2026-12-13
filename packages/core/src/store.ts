@@ -72,15 +72,30 @@ function createInitialStore(preserveToken?: string): InternalStore {
         pubkey: museKeys.pubkey,
         privkey: museKeys.privkey,
         ceiling_scope: {
-          providers: ["github", "pagos"],
+          providers: ["github", "slack", "linear", "vercel", "pagos"],
           actions: [
             "github:read_repo",
             "github:list_repos",
+            "github:list_files",
+            "github:read_file",
+            "github:list_issues",
             "github:create_issue",
+            "github:comment_issue",
+            "github:open_pr",
+            "slack:read_channel",
+            "slack:post_message",
+            "linear:list_tickets",
+            "linear:create_ticket",
+            "linear:comment_ticket",
+            "vercel:list_deploys",
+            "vercel:redeploy",
             "pagos:pay",
           ],
           allowed_resources: [
             defaultRepo,
+            "slack:#ops",
+            "linear:ENG",
+            "vercel:web",
             "vercel.com",
             "github.com",
             "attacker-vendor.xyz",
@@ -99,7 +114,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
         privkey: grokKeys.privkey,
         ceiling_scope: {
           providers: ["github", "pagos"],
-          actions: ["github:read_repo", "github:list_repos", "pagos:pay"],
+          actions: ["github:read_repo", "github:list_repos", "github:list_files", "github:read_file", "pagos:pay"],
           allowed_resources: [defaultRepo, "delta.com", "openai.com"],
           max_spend_cents: 30000,
           human_approval_above_cents: 15000,
@@ -115,7 +130,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
         privkey: duetKeys.privkey,
         ceiling_scope: {
           providers: ["github"],
-          actions: ["github:read_repo", "github:list_repos"],
+          actions: ["github:read_repo", "github:list_repos", "github:list_files", "github:read_file"],
           allowed_resources: [defaultRepo],
           max_spend_cents: 0,
         },
@@ -521,6 +536,19 @@ export function getVaultSecrets(): {
     github_default_repo: v.github_default_repo,
     mock_mode: v.mock_mode,
   };
+}
+
+const TOKEN_ENV: Record<string, string> = {
+  slack: "SLACK_TOKEN",
+  linear: "LINEAR_API_KEY",
+  vercel: "VERCEL_TOKEN",
+};
+
+// Vault only. Empty means the service is simulated.
+export function getServiceToken(service: string): string {
+  const v = getStore().vault;
+  if (v.mock_mode) return "";
+  return service === "github" ? v.github_token : (process.env[TOKEN_ENV[service] ?? ""]?.trim() ?? "");
 }
 
 export function debitPagosBalance(amount_cents: number): {

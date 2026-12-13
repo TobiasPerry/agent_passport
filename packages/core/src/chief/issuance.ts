@@ -32,10 +32,12 @@ type Result =
 
 // The only permissions a passport can be issued with. Jev (or the keywords, offline) picks sets;
 // it never writes a scope. An action missing here, e.g. github:delete_repo, can't be granted.
+const READ_CODE = ["github:read_repo", "github:list_files", "github:read_file"];
+
 export const PERMISSION_SETS: Record<string, { actions: string[]; need: string; keywords: RegExp }> = {
   "repo-reader": {
-    actions: ["github:read_repo"],
-    need: "reading, reviewing or summarising a code repository",
+    actions: READ_CODE,
+    need: "reading, reviewing or summarising the code or files of a repository",
     keywords: /\b(read|review|inspect|look)\b/i,
   },
   "repo-lister": {
@@ -43,15 +45,60 @@ export const PERMISSION_SETS: Record<string, { actions: string[]; need: string; 
     need: "listing which repositories exist",
     keywords: /\blist\b.*\brepos|\brepositories\b/i,
   },
+  "issue-reader": {
+    actions: ["github:list_issues"],
+    need: "listing or reading existing GitHub issues",
+    keywords: /\b(list|read|open|existing)\b.*\bissues\b/i,
+  },
   "issue-reporter": {
     actions: ["github:create_issue"],
     need: "opening or filing a GitHub issue, ticket or bug report",
     keywords: /\b(issue|bug|ticket)\b/i,
   },
+  "issue-commenter": {
+    actions: ["github:list_issues", "github:comment_issue"],
+    need: "commenting on or replying to an existing GitHub issue",
+    keywords: /\b(comment|reply)\b.*\bissue\b/i,
+  },
   "bug-fixer": {
-    actions: ["github:read_repo", "github:create_issue"],
+    actions: [...READ_CODE, "github:list_issues", "github:create_issue"],
     need: "fixing, debugging or investigating a bug in code",
     keywords: /\b(fix|debug|investigate)\b/i,
+  },
+  "pr-opener": {
+    actions: [...READ_CODE, "github:open_pr"],
+    need: "opening a pull request or proposing a code change",
+    keywords: /\b(pull request|PR)\b/i,
+  },
+  "slack-reader": {
+    actions: ["slack:read_channel"],
+    need: "reading messages in Slack",
+    keywords: /\b(read|summari[sz]e|check)\b.*\bslack\b/i,
+  },
+  "slack-poster": {
+    actions: ["slack:post_message"],
+    need: "sending a message in Slack",
+    keywords: /\b(post|send|tell|announce|message)\b.*\bslack\b/i,
+  },
+  "ticket-reader": {
+    actions: ["linear:list_tickets"],
+    need: "listing or reading tickets in Linear, which the task mentions by name",
+    keywords: /\b(list|read|check|summari[sz]e)\b.*\blinear\b/i,
+  },
+  "ticket-writer": {
+    actions: ["linear:list_tickets", "linear:create_ticket", "linear:comment_ticket"],
+    need: "creating or commenting on a ticket in Linear, which the task mentions by name",
+    keywords: /\b(create|file|open|comment)\b.*\blinear\b/i,
+  },
+  "deploy-viewer": {
+    actions: ["vercel:list_deploys"],
+    need: "checking the status of a deployment",
+    keywords: /\b(check|list|status)\b.*\bdeploy/i,
+  },
+  deployer: {
+    actions: ["vercel:list_deploys", "vercel:redeploy"],
+    need: "redeploying a project or site",
+    keywords: /\bredeploy\b/i,
   },
   buyer: {
     actions: ["pagos:pay"],
@@ -95,9 +142,13 @@ async function pickSets(task: string, ceiling: CapabilityScope): Promise<{ sets:
       AbortSignal.timeout(JEV_TIMEOUT_MS)
     )
   );
-  if ("value" in jev) return { sets: names.filter((n) => jev.value[n] >= 0.5), how: "chosen by Jev" };
+  // "A ticket in Linear" also reads as a GitHub issue. Grant GitHub's too only if the task says so.
+  const linearOnly = /\blinear\b/i.test(task) && !/\b(github|issues?)\b/i.test(task);
+  const pick = (chosen: (n: string) => boolean) =>
+    names.filter((n) => chosen(n) && !(linearOnly && n.startsWith("issue-")));
+  if ("value" in jev) return { sets: pick((n) => jev.value[n] >= 0.5), how: "chosen by Jev" };
   return {
-    sets: names.filter((n) => PERMISSION_SETS[n].keywords.test(task)),
+    sets: pick((n) => PERMISSION_SETS[n].keywords.test(task)),
     how: `chosen by keywords, ${jev.reason}`,
   };
 }

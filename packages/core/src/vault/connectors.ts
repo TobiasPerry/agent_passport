@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import type { ExecutionResult, Provider } from "@agent-passport/contracts";
-import { debitPagosBalance, getVaultSecrets } from "../store";
+import { actionDef } from "../catalog";
+import { debitPagosBalance, getServiceToken, getVaultSecrets } from "../store";
+import { RUN, type Api } from "./actions";
 
 // ============================================================================
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
@@ -367,6 +369,63 @@ function executePagosPay(
   };
 }
 
+const BASE: Record<string, string> = {
+  github: GITHUB_API_BASE,
+  slack: "https://slack.com/api",
+  linear: "https://api.linear.app",
+  vercel: "https://api.vercel.com",
+};
+
+// Signed in to one service. The key stays in this closure.
+function signedIn(service: string, token: string): Api {
+  const headers =
+    service === "github"
+      ? githubHeaders(token)
+      : {
+          // Linear personal keys are sent without "Bearer".
+          Authorization: service === "linear" ? token : `Bearer ${token}`,
+          "Content-Type": "application/json; charset=utf-8",
+        };
+  return async (path, init) => {
+    const res = await fetch(BASE[service] + path, {
+      method: init?.method ?? "GET",
+      headers,
+      body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    const json = await res.json().catch(() => ({}));
+    // Slack and Linear report errors inside a 200.
+    const inner = service === "slack" && json.ok === false ? json.error : json.errors?.[0]?.message;
+    if (!res.ok || inner) {
+      const why = inner ?? json.error?.message ?? json.message ?? res.statusText;
+      throw new Error(`${service} error (${res.status}): ${why}`);
+    }
+    return json;
+  };
+}
+
+async function executeCatalogAction(
+  action: string,
+  resource: string,
+  params: Record<string, unknown>
+): Promise<ExecutionResult> {
+  const def = actionDef(action);
+  const run = Object.hasOwn(RUN, action) ? RUN[action] : undefined;
+  if (!def || !run) return { ok: false, summary: `Unsupported vault action '${action}'` };
+  const service = action.split(":")[0];
+  const target = service === "github" ? resource : resource.replace(`${service}:`, "");
+  if (service === "github" && !isValidGitHubRepo(target)) {
+    return { ok: false, summary: `Invalid GitHub repository resource '${resource}' (expected 'owner/repo')` };
+  }
+  const token = getServiceToken(service);
+  if (!token) return { ok: true, summary: `[MOCK] ${def.does(resource)}`, data: { mode: "mock" } };
+  try {
+    return await run(signedIn(service, token), target, params);
+  } catch (e) {
+    return { ok: false, summary: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 export async function executeVaultAction(input: {
   provider: Provider;
   action: string;
@@ -408,10 +467,7 @@ export async function executeVaultAction(input: {
           },
         };
       default:
-        return {
-          ok: false,
-          summary: `Unsupported GitHub vault action '${input.action}'`,
-        };
+        return executeCatalogAction(input.action, repo, input.params ?? {});
     }
   }
 
@@ -429,8 +485,5 @@ export async function executeVaultAction(input: {
     };
   }
 
-  return {
-    ok: false,
-    summary: `Unsupported vault provider '${String(input.provider)}'`,
-  };
+  return executeCatalogAction(input.action, input.resource, input.params ?? {});
 }

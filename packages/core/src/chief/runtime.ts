@@ -132,6 +132,8 @@ export async function verifyAndExecute(
   const def = actionDef(req.action);
   if (!def) reasons.push(`Action '${req.action}' is not in the catalog`);
   const params = def?.params.safeParse(req.params);
+  const extra = params?.success ? def?.rules?.(req.resource, params.data) : undefined;
+  if (extra?.deny) reasons.push(extra.deny);
   if (params && !params.success) {
     const { path, message } = params.error.issues[0];
     reasons.push(`Invalid details for '${req.action}': ${path.join(".")} ${message}`);
@@ -155,13 +157,14 @@ export async function verifyAndExecute(
 
   const above = p.scope.human_approval_above_cents;
   const total = spentBy(p.passport_id) + amount; // so splitting a payment does not avoid approval
-  const detVerdict: Verdict = above !== undefined && amount > 0 && total > above ? "ESCALATE" : "ALLOW";
+  const human = [
+    above !== undefined && amount > 0 && total > above && `Total of ${total}c exceeds human approval threshold ${above}c`,
+    extra?.human,
+  ].filter((r): r is string => Boolean(r));
+  const detVerdict: Verdict = human.length ? "ESCALATE" : "ALLOW";
   const deterministic: TraceEvent["deterministic"] = {
     verdict: detVerdict,
-    reasons:
-      detVerdict === "ESCALATE"
-        ? [`Total of ${total}c exceeds human approval threshold ${above}c`]
-        : ["All deterministic checks passed"],
+    reasons: human.length ? human : ["All deterministic checks passed"],
     latency_ms: detMs(),
   };
 
