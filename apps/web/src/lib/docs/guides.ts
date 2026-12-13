@@ -41,7 +41,7 @@ export const GUIDE_PAGES: DocPage[] = [
         ],
       },
     ],
-    prev: { label: "Kill Switch", href: "/docs/concepts/kill-switch" },
+    prev: { label: "How it works internally", href: "/docs/internals" },
     next: { label: "Vercel AI SDK", href: "/docs/guides/vercel-ai-sdk" },
   },
   {

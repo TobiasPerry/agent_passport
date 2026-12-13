@@ -561,6 +561,6 @@ curl -s http://localhost:3000/api/audit | jq '{ valid: .chain_valid, count: (.tr
       },
     ],
     prev: { label: "Travel Log", href: "/docs/concepts/travel-log" },
-    next: { label: "Guides", href: "/docs/guides" },
+    next: { label: "How it works internally", href: "/docs/internals" },
   },
 ];

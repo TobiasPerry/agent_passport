@@ -4,6 +4,8 @@ One MCP server between your AI agents and everything they use.
 
 You put your API keys and MCP servers in a **vault** once. Every agent (Claude Code, Cursor, your own bot) connects to a single endpoint, `/api/mcp`, and starts with **zero access**. To do anything, the agent asks for a **passport**: short-lived, Ed25519-signed access scoped to one task ("read open issues on repo X", "pay up to $20 at vercel.com"). Calls outside the passport are blocked, spending waits for a person to approve it, and every attempt lands in a signed audit log. The agent never sees a raw key.
 
+**Docs:** <https://agent-passport-nu.vercel.app/docs> · internals: [How it works internally](https://agent-passport-nu.vercel.app/docs/internals)
+
 ## Quick start
 
 Requires **Node.js 22+** and npm.
@@ -12,8 +14,7 @@ Requires **Node.js 22+** and npm.
 git clone https://github.com/TobiasPerry/agent_passport.git
 cd agent_passport
 npm install
-cp .env.example apps/web/.env.local
-echo "MOCK_MODE=true" >> apps/web/.env.local   # offline: no real GitHub/Slack/LLM calls
+echo "MOCK_MODE=true" > apps/web/.env.local   # offline: no real GitHub/Slack/LLM calls
 npm run dev
 ```
 
@@ -31,21 +32,25 @@ Production build: `npm run build && npm run start`.
 
 ## Environment variables
 
-Next.js reads `apps/web/.env.local`. **None are required to run locally**; `.env.example` lists all of them.
+Put them in `apps/web/.env.local`.
 
-| Variable | Needed for | Notes |
+| Variable | Example | What it does |
 | --- | --- | --- |
-| `MOCK_MODE` | Offline demo | `true` simulates GitHub, Slack, Linear, Vercel and payments, and skips LLM calls. Recommended for testing. |
-| `GITHUB_TOKEN`, `GITHUB_DEFAULT_REPO` | Real GitHub calls | Fine-grained token. Repo defaults to `TobiasPerry/agent_passport`. |
-| `SLACK_TOKEN`, `LINEAR_API_KEY`, `VERCEL_TOKEN` | Real calls to those services | Without a key, that service is simulated. |
-| `AI_GATEWAY_API_KEY` | Semantic checks (prompt-injection / intent judge) | Vercel AI Gateway key. Without it, passport scoping falls back to keyword rules and only deterministic checks run. |
-| `ROOT_PRIVKEY`, `MUSE_PRIVKEY`, `GROK_PRIVKEY`, `DUET_PRIVKEY` | Stable keys across restarts | Base64 PKCS8 DER Ed25519. Generated on start if empty. |
-| `HUMAN_KEYS` | Sign-in | `human:alice=<16+ char key>,...`. Empty = local owner mode, no login. |
-| `SESSION_SECRET` | Sign-in cookies | Any long random string. |
-| `DATABASE_URL` | Postgres persistence | Used when set (Vercel + Neon in production). Otherwise state is stored in `apps/web/.passport-data`. |
-| `VAULT_KEY` | Encryption at rest | 32+ chars (`openssl rand -base64 32`). Falls back to `ROOT_PRIVKEY`. |
-| `SLACK_APPROVAL_*`, `APPROVAL_WEBHOOK_*` | Optional | Send approval requests to Slack or a signed webhook. |
-| `GITHUB_OAUTH_*`, `OIDC_*`, `SSO_*` | Optional | SSO sign-in. |
+| `MOCK_MODE` | `true` | Simulates GitHub, Slack, Linear, Vercel and payments, so no service keys are needed. It also turns off the AI judge below. |
+| `DATABASE_URL` | `postgres://user:pass@host/db` | Postgres for state (we use Neon on Vercel). Without it, state goes to local files in `apps/web/.passport-data`. |
+| `AI_GATEWAY_API_KEY` | `vck_...` | Vercel AI Gateway key for the AI judge (the Chief): it scopes passports from the task text and flags prompt injection. Without it, or with `MOCK_MODE=true`, keyword rules and the deterministic checks are used. |
+| `VAULT_KEY` | `openssl rand -base64 32` | Encrypts the stored state at rest (AES-256-GCM). Falls back to `ROOT_PRIVKEY`; with neither, state is saved unencrypted. Changing it makes saved state unreadable. |
+| `VAULT_MASTER_KEY` | `openssl rand -base64 32` | Encrypts the service keys inside the vault. Locally a key is generated into the data folder if unset; in production it is required (or `ROOT_PRIVKEY` is used). |
+| `ROOT_PRIVKEY` | base64 PKCS8 DER Ed25519 | Signs passports and the audit log. Generated on start if unset, but then old passports and log entries stop verifying after a restart. Set it in production. |
+| `HUMAN_KEYS`, `SESSION_SECRET` | `human:alice=<16+ chars>` / random string | Sign-in for Mission Control. Empty `HUMAN_KEYS` = local owner mode, no login. |
+
+Everything else is optional (real service keys, SSO, Slack approvals); see `.env.example`.
+
+Generate an Ed25519 key for `ROOT_PRIVKEY`:
+
+```bash
+node -e "const {generateKeyPairSync}=require('crypto');console.log(generateKeyPairSync('ed25519').privateKey.export({type:'pkcs8',format:'der'}).toString('base64'))"
+```
 
 To start over with a clean state, stop the server and delete `apps/web/.passport-data` and `apps/web/.agent-passport`.
 
@@ -118,6 +123,9 @@ CI runs the same steps on every push (`.github/workflows/ci.yml`).
 
 ## How it works
 
+Short version below. The full walkthrough (how the scope is decided, every check, vault, audit, persistence) is in [`packages/core/README.md`](./packages/core/README.md) and on the docs site under [How it works internally](https://agent-passport-nu.vercel.app/docs/internals).
+
+
 - **Vault.** Holds any key or MCP server (token or OAuth). Agents only reach it through the gateway; outbound responses pass through DLP redaction.
 - **Passports.** Ed25519-signed, offline-verifiable, scoped to actions, resources, spend cap and TTL. Agents can delegate a narrower sub-passport to a sub-agent; revoking a parent revokes its children.
 - **Border control (the Chief).** Deterministic checks (scope, quotas, spend, time) on every call, plus an optional LLM judge for intent and prompt injection. Verdicts: `ALLOW < ESCALATE < DENY`.
@@ -126,15 +134,15 @@ CI runs the same steps on every push (`.github/workflows/ci.yml`).
 
 ## Repository layout
 
-```text
-apps/web/            Next.js app: Mission Control UI, docs, HTTP API, MCP gateway (/api/mcp)
-packages/contracts/  Shared types and Zod schemas
-packages/core/       Authority engine: crypto, vault, policy, Chief, persistence, checks (evals/)
-packages/sdk/        TypeScript client SDK, Vercel AI SDK tools, CIMD helpers
-packages/bridge/     stdio <-> Streamable HTTP MCP bridge for stdio-only hosts (see its README)
-examples/            Headless agent, MCP + OAuth/CIMD client, .passport policy CLI
-demos/five-mcps/     Side-by-side demo described above
-```
+| Path | What | README |
+| --- | --- | --- |
+| `apps/web/` | Next.js app: Mission Control UI, docs, HTTP API, MCP gateway (`/api/mcp`) | |
+| `packages/core/` | Authority engine: issuance, checks, vault, audit log, persistence | [core](./packages/core/README.md) |
+| `packages/contracts/` | Shared types and Zod schemas | [contracts](./packages/contracts/README.md) |
+| `packages/sdk/` | TypeScript client SDK, Vercel AI SDK tools, MCP OAuth/CIMD helpers | [sdk](./packages/sdk/README.md) |
+| `packages/bridge/` | stdio <-> Streamable HTTP MCP bridge for stdio-only hosts | [bridge](./packages/bridge/README.md) |
+| `examples/` | Headless agent, MCP + OAuth/CIMD client, `.passport` policy CLI | |
+| `demos/five-mcps/` | Side-by-side demo described above | [five-mcps](./demos/five-mcps/README.md) |
 
 ## SDK
 

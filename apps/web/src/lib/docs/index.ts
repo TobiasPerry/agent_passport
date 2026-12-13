@@ -2,6 +2,7 @@ import { OVERVIEW_PAGE } from "./overview";
 import { CONCEPT_PAGES } from "./concepts";
 import { GUIDE_PAGES } from "./guides";
 import { REFERENCE_PAGES } from "./reference";
+import { INTERNALS_PAGE } from "./internals";
 import type { DocBlock, DocInline, DocPage } from "./types";
 
 export * from "./types";
@@ -9,6 +10,7 @@ export * from "./types";
 export const ALL_DOC_PAGES: DocPage[] = [
   OVERVIEW_PAGE,
   ...CONCEPT_PAGES,
+  INTERNALS_PAGE,
   ...GUIDE_PAGES,
   ...REFERENCE_PAGES,
 ];

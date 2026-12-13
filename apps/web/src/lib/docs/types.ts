@@ -116,6 +116,7 @@ export const DOCS_NAV: NavItem[] = [
       { label: "Kill Switch", href: "/docs/concepts/kill-switch", slug: "concepts/kill-switch" },
     ],
   },
+  { label: "How it works internally", href: "/docs/internals", slug: "internals" },
   {
     label: "Guides",
     href: "/docs/guides",
