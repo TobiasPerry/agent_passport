@@ -21,6 +21,7 @@ interface InternalStore {
   root: { principal: string; pubkey: string; privkey: string };
   agents: Map<string, StoredAgent>;
   passports: Map<string, AgentPassport>;
+  statusReasons: Map<string, string>;
   traces: TraceEvent[];
   pendingApprovals: Map<string, ExecutionRequest>;
   vault: {
@@ -62,7 +63,12 @@ function createInitialStore(preserveToken?: string): InternalStore {
             "github:create_issue",
             "pagos:pay",
           ],
-          allowed_resources: [defaultRepo, "vercel.com", "github.com", "attacker-vendor.xyz"],
+          allowed_resources: [
+            defaultRepo,
+            "vercel.com",
+            "github.com",
+            "attacker-vendor.xyz",
+          ],
           max_spend_cents: 50000,
           human_approval_above_cents: 25000,
         },
@@ -105,6 +111,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
     root: { principal: "tobias", ...rootKeys },
     agents,
     passports: new Map(),
+    statusReasons: new Map(),
     traces: [],
     pendingApprovals: new Map(),
     vault: {
@@ -121,6 +128,9 @@ function getStore(): InternalStore {
   if (!globalThis.__agentPassportStore) {
     globalThis.__agentPassportStore = createInitialStore();
   }
+  if (!globalThis.__agentPassportStore.statusReasons) {
+    globalThis.__agentPassportStore.statusReasons = new Map();
+  }
   return globalThis.__agentPassportStore;
 }
 
@@ -128,6 +138,124 @@ function maskToken(token: string): string {
   if (!token) return "NOT SET (MOCK)";
   if (token.length <= 8) return "••••";
   return `${token.slice(0, 4)}••••••${token.slice(-4)}`;
+}
+
+function hasAncestor(
+  passport: AgentPassport,
+  targetId: string,
+  allPassports: Map<string, AgentPassport>
+): boolean {
+  const visited = new Set<string>();
+  let current: AgentPassport | undefined = passport;
+
+  while (current) {
+    if (current.passport_id === targetId) return true;
+    if (visited.has(current.passport_id)) break;
+    visited.add(current.passport_id);
+
+    if (current.parent_passport_id === targetId) return true;
+
+    const nextFromStore: AgentPassport | undefined = current.parent_passport_id
+      ? allPassports.get(current.parent_passport_id)
+      : undefined;
+    current = nextFromStore ?? current.parent_passport;
+  }
+
+  return false;
+}
+
+function syncEmbeddedStatuses(
+  passport: AgentPassport,
+  affectedIds: Set<string>,
+  targetStatus: PassportStatus
+): void {
+  const visited = new Set<string>();
+  let current: AgentPassport | undefined = passport;
+
+  while (current && !visited.has(current.passport_id)) {
+    visited.add(current.passport_id);
+    if (affectedIds.has(current.passport_id)) {
+      current.status = targetStatus;
+    }
+    current = current.parent_passport;
+  }
+}
+
+function cascadeStatusChange(
+  passportId: string,
+  targetStatus: "REVOKED" | "QUARANTINED",
+  reason?: string
+): string[] {
+  const s = getStore();
+  const affectedIds: string[] = [];
+
+  if (s.passports.has(passportId)) {
+    affectedIds.push(passportId);
+  }
+
+  for (const [id, passport] of s.passports.entries()) {
+    if (id !== passportId && hasAncestor(passport, passportId, s.passports)) {
+      affectedIds.push(id);
+    }
+  }
+
+  if (affectedIds.length === 0) {
+    return [];
+  }
+
+  const affectedSet = new Set(affectedIds);
+
+  for (const id of affectedIds) {
+    const p = s.passports.get(id);
+    if (p) {
+      p.status = targetStatus;
+      if (reason) {
+        s.statusReasons.set(
+          id,
+          id === passportId ? reason : `Cascaded from ${passportId}: ${reason}`
+        );
+      }
+    }
+  }
+
+  // Keep embedded parent_passport copies consistent across the store.
+  for (const passport of s.passports.values()) {
+    syncEmbeddedStatuses(passport, affectedSet, targetStatus);
+  }
+
+  return affectedIds;
+}
+
+function projectPassportForSnapshot(
+  passport: AgentPassport,
+  now: number,
+  visited = new Set<string>()
+): AgentPassport {
+  if (visited.has(passport.passport_id)) {
+    return { ...passport };
+  }
+  const nextVisited = new Set(visited);
+  nextVisited.add(passport.passport_id);
+
+  const effectiveStatus: PassportStatus =
+    passport.status === "ACTIVE" && now >= passport.expires_at
+      ? "EXPIRED"
+      : passport.status;
+
+  const projected: AgentPassport = {
+    ...passport,
+    status: effectiveStatus,
+  };
+
+  if (passport.parent_passport) {
+    projected.parent_passport = projectPassportForSnapshot(
+      passport.parent_passport,
+      now,
+      nextVisited
+    );
+  }
+
+  return projected;
 }
 
 export function getRootKeys(): {
@@ -140,6 +268,7 @@ export function getRootKeys(): {
 
 export function getStateSnapshot(): SystemStateSnapshot {
   const s = getStore();
+  const now = Date.now();
   // Strip privkeys & raw github_token — NEVER expose secrets!
   const publicAgents: AgentProfile[] = Array.from(s.agents.values()).map(
     ({ privkey: _privkey, ...profile }) => profile
@@ -159,7 +288,9 @@ export function getStateSnapshot(): SystemStateSnapshot {
       mock_mode: s.vault.mock_mode,
     },
     agents: publicAgents,
-    passports: Array.from(s.passports.values()),
+    passports: Array.from(s.passports.values()).map((p) =>
+      projectPassportForSnapshot(p, now)
+    ),
     traces: [...s.traces],
     pending_approval_trace_ids: Array.from(s.pendingApprovals.keys()),
   };
@@ -203,26 +334,18 @@ export function getPassport(passportId: string): AgentPassport | undefined {
 
 export function revokePassport(
   passportId: string,
-  _reason?: string
+  reason?: string
 ): { revoked_ids: string[] } {
-  // TODO(dev1): Implement full cascading subtree revocation (mark target + all descendants REVOKED).
-  const s = getStore();
-  const target = s.passports.get(passportId);
-  if (!target) return { revoked_ids: [] };
-  target.status = "REVOKED";
-  return { revoked_ids: [passportId] };
+  const revoked_ids = cascadeStatusChange(passportId, "REVOKED", reason);
+  return { revoked_ids };
 }
 
 export function quarantinePassport(
   passportId: string,
-  _reason: string
+  reason: string
 ): { quarantined_ids: string[] } {
-  // TODO(dev1): Implement full cascading subtree quarantine (mark target + all descendants QUARANTINED).
-  const s = getStore();
-  const target = s.passports.get(passportId);
-  if (!target) return { quarantined_ids: [] };
-  target.status = "QUARANTINED";
-  return { quarantined_ids: [passportId] };
+  const quarantined_ids = cascadeStatusChange(passportId, "QUARANTINED", reason);
+  return { quarantined_ids };
 }
 
 export function isChainActive(passport: AgentPassport): {
@@ -230,15 +353,86 @@ export function isChainActive(passport: AgentPassport): {
   status: PassportStatus;
   reason?: string;
 } {
-  // TODO(dev1): Walk entire parent_passport chain and check store status + expiration at every hop.
-  const stored = getStore().passports.get(passport.passport_id);
-  const status = stored?.status ?? passport.status;
-  if (status !== "ACTIVE") {
-    return { active: false, status, reason: `Passport is ${status}` };
+  const s = getStore();
+  const now = Date.now();
+  const visited = new Set<string>();
+
+  let current: AgentPassport | undefined = passport;
+  let hop = 0;
+
+  while (current) {
+    if (visited.has(current.passport_id)) {
+      return {
+        active: false,
+        status: "REVOKED",
+        reason: `Cycle detected in passport chain at '${current.passport_id}'`,
+      };
+    }
+    visited.add(current.passport_id);
+
+    const label =
+      hop === 0
+        ? `Passport '${current.passport_id}'`
+        : `Ancestor passport '${current.passport_id}'`;
+
+    const stored = s.passports.get(current.passport_id);
+
+    // 1. Check authoritative store status first, then embedded status
+    if (stored && stored.status !== "ACTIVE") {
+      const detail = s.statusReasons.get(current.passport_id);
+      return {
+        active: false,
+        status: stored.status,
+        reason: detail
+          ? `${label} is ${stored.status} (${detail})`
+          : `${label} is ${stored.status}`,
+      };
+    }
+
+    if (current.status !== "ACTIVE") {
+      return {
+        active: false,
+        status: current.status,
+        reason: `${label} is ${current.status}`,
+      };
+    }
+
+    // 2. Check expiration at every hop
+    const effectiveExpiresAt = stored
+      ? Math.min(stored.expires_at, current.expires_at)
+      : current.expires_at;
+
+    if (!Number.isFinite(effectiveExpiresAt) || now >= effectiveExpiresAt) {
+      return {
+        active: false,
+        status: "EXPIRED",
+        reason: `${label} has expired`,
+      };
+    }
+
+    // 3. Advance to parent via both parent_passport_id (store lookup) and embedded parent_passport
+    const parentId: string | undefined =
+      current.parent_passport_id ?? stored?.parent_passport_id;
+    const storedParent: AgentPassport | undefined = parentId
+      ? s.passports.get(parentId)
+      : undefined;
+
+    if (storedParent && storedParent.status !== "ACTIVE") {
+      const detail = s.statusReasons.get(storedParent.passport_id);
+      return {
+        active: false,
+        status: storedParent.status,
+        reason: detail
+          ? `Ancestor passport '${storedParent.passport_id}' is ${storedParent.status} (${detail})`
+          : `Ancestor passport '${storedParent.passport_id}' is ${storedParent.status}`,
+      };
+    }
+
+    current =
+      current.parent_passport ?? storedParent ?? stored?.parent_passport;
+    hop += 1;
   }
-  if (Date.now() > passport.expires_at) {
-    return { active: false, status: "EXPIRED", reason: "Passport expired" };
-  }
+
   return { active: true, status: "ACTIVE" };
 }
 
@@ -246,11 +440,16 @@ export function appendTrace(trace: TraceEvent): void {
   getStore().traces.unshift(trace);
 }
 
-export function savePendingApproval(traceId: string, req: ExecutionRequest): void {
+export function savePendingApproval(
+  traceId: string,
+  req: ExecutionRequest
+): void {
   getStore().pendingApprovals.set(traceId, req);
 }
 
-export function popPendingApproval(traceId: string): ExecutionRequest | undefined {
+export function popPendingApproval(
+  traceId: string
+): ExecutionRequest | undefined {
   const s = getStore();
   const req = s.pendingApprovals.get(traceId);
   if (req) s.pendingApprovals.delete(traceId);
@@ -259,13 +458,23 @@ export function popPendingApproval(traceId: string): ExecutionRequest | undefine
 
 export function updateVaultConfig(input: VaultUpdateInput): SystemStateSnapshot {
   const s = getStore();
-  if (input.github_token !== undefined) s.vault.github_token = input.github_token;
-  if (input.github_default_repo !== undefined)
-    s.vault.github_default_repo = input.github_default_repo;
-  if (input.mock_mode !== undefined) s.vault.mock_mode = input.mock_mode;
+  if (input.github_token !== undefined) {
+    s.vault.github_token = input.github_token.trim();
+  }
+  if (input.github_default_repo !== undefined) {
+    const trimmed = input.github_default_repo.trim();
+    if (trimmed) {
+      s.vault.github_default_repo = trimmed;
+    }
+  }
+  if (input.mock_mode !== undefined) {
+    s.vault.mock_mode = input.mock_mode;
+  }
   if (input.update_ceiling) {
     const agent = s.agents.get(input.update_ceiling.agent_id);
-    if (agent) agent.ceiling_scope = input.update_ceiling.ceiling_scope;
+    if (agent) {
+      agent.ceiling_scope = input.update_ceiling.ceiling_scope;
+    }
   }
   return getStateSnapshot();
 }
@@ -288,11 +497,15 @@ export function debitPagosBalance(amount_cents: number): {
   remaining_cents: number;
 } {
   const v = getStore().vault;
-  if (amount_cents > v.pagos_balance_cents) {
+  if (!Number.isFinite(amount_cents) || amount_cents < 0) {
     return { ok: false, remaining_cents: v.pagos_balance_cents };
   }
-  v.pagos_balance_cents -= amount_cents;
-  v.pagos_spent_cents += amount_cents;
+  const amount = Math.floor(amount_cents);
+  if (amount > v.pagos_balance_cents) {
+    return { ok: false, remaining_cents: v.pagos_balance_cents };
+  }
+  v.pagos_balance_cents -= amount;
+  v.pagos_spent_cents += amount;
   return { ok: true, remaining_cents: v.pagos_balance_cents };
 }
 
