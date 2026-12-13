@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Next.js
+apps/web/.next/
+apps/web/out/
+next-env.d.ts
+
+# Build artifacts
+dist/
+*.tsbuildinfo
+
+# Env files (NEVER commit secrets or vault keys!)
+.env
+.env.local
+.env.*.local
+
+# OS / Editor
+.DS_Store
+*.log
