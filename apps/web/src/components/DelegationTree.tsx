@@ -8,7 +8,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import type { AgentPassport, AgentProfile } from "@agent-passport/contracts";
+import type { AgentPassport, AgentProfile, UpstreamMcpServerSummary } from "@agent-passport/contracts";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { ApLogo, EPassportChipIcon } from "@/components/ApLogo";
 import { PassportBooklet } from "@/components/PassportBooklet";
@@ -21,6 +21,7 @@ interface DelegationTreeProps {
   agents: AgentProfile[];
   passports: AgentPassport[];
   taintedPassportIds?: string[];
+  upstreams?: UpstreamMcpServerSummary[];
   pendingApprovalsCount: number;
   revokingId: string | null;
   onInspect: (passport: AgentPassport) => void;
@@ -65,6 +66,7 @@ export function DelegationTree({
   agents,
   passports,
   taintedPassportIds = [],
+  upstreams = [],
   pendingApprovalsCount,
   revokingId,
   onInspect,
@@ -142,6 +144,7 @@ export function DelegationTree({
           isTainted={taintedPassportIds.includes(p.passport_id)}
           now={now}
           revoking={revokingId === p.passport_id}
+          upstreams={upstreams}
           onInspect={onInspect}
           onRevoke={onRevoke}
         />

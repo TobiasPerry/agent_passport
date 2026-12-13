@@ -49,6 +49,24 @@ function headline(t: TraceEvent) {
   return `${verb(t.action)}${t.resource ? ` · ${t.resource}` : ""}`;
 }
 
+/** Turn Layer 1 reasons into plain language: cents → dollars, drop internal ids. */
+function humanizeReason(reason: string) {
+  const over = reason.match(/Total of (\d+)c exceeds human_approval_above_cents \((\d+)c\)/);
+  if (over) return `Over the ${money(Number(over[2]))} ask-first limit`;
+  return reason
+    .replace(/\s*(on|for|in) (passport )?'pp_[^']+'/g, "")
+    .replace(/(\d+)c\b/g, (_, c: string) => money(Number(c)) ?? c)
+    .replace(/human_approval_above_cents/g, "ask-first limit")
+    .replace(/_/g, " ");
+}
+
+function timeLeft(ms: number) {
+  const min = Math.floor(ms / 60000);
+  if (min >= 60) return `${Math.round(min / 60)} h`;
+  if (min >= 1) return `${min} min`;
+  return "under a minute";
+}
+
 function ago(ts: number, now: number) {
   const s = Math.max(0, Math.round((now - ts) / 1000));
   if (s < 60) return "just now";
@@ -299,7 +317,7 @@ function ApprovalDetail({
           <span className="flex items-center gap-2 rounded-full bg-ask-soft px-3 py-1.5 text-[13px] font-semibold text-ask-ink">
             <span className="h-[7px] w-[7px] rounded-full bg-ask" />
             {agentName} is paused
-            {msLeft !== null && msLeft > 0 ? ` · ${Math.floor(msLeft / 60000)}:${String(Math.floor((msLeft % 60000) / 1000)).padStart(2, "0")} left` : ""}
+            {msLeft !== null && msLeft > 0 ? ` · passport ends in ${timeLeft(msLeft)}` : ""}
           </span>
         )}
       </div>
@@ -336,7 +354,11 @@ function ApprovalDetail({
               {left !== null ? (
                 <>
                   <span className="font-semibold text-ink">{money(Math.max(0, left))} left</span> of {money(cap)}
-                  {alreadySpent > 0 ? ` (${money(alreadySpent)} already spent)` : " if you approve"}
+                  {waiting
+                    ? alreadySpent > 0
+                      ? ` (${money(alreadySpent)} already spent)`
+                      : " if you approve"
+                    : ""}
                 </>
               ) : (
                 <>Limit {money(cap)}</>
@@ -344,12 +366,21 @@ function ApprovalDetail({
             </span>
           </div>
         )}
+        {!waiting ? (
+          <div className="flex flex-col gap-2.5">
+            <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">Decision</span>
+            <span className={`text-[16px] font-semibold ${trace.status === "BLOCKED" ? "text-block" : "text-ink"}`}>
+              {trace.status === "BLOCKED" ? "Denied" : trace.status === "PENDING_APPROVAL" ? "Waiting for more approvers" : "Approved and run"}
+            </span>
+            <span className="text-[13px] text-muted">{new Date(trace.timestamp).toLocaleString()}</span>
+          </div>
+        ) : (
         <div className="flex flex-col gap-2.5">
           <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">Why you&apos;re being asked</span>
           {(reasons.length ? reasons : ["This action needs a person to approve it"]).map((r) => (
             <span key={r} className="flex items-start gap-2 text-[14px] leading-5">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ask" />
-              {r}
+              {humanizeReason(r)}
             </span>
           ))}
           {rules.length > 0 && (
@@ -358,6 +389,7 @@ function ApprovalDetail({
             </span>
           )}
         </div>
+        )}
       </div>
 
       {passport && (

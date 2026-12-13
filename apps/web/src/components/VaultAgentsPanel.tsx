@@ -5,15 +5,11 @@ import {
   ArrowRight,
   FileCode2,
   GitBranch,
-  Globe,
   Link2,
   Loader2,
   Lock,
-  Plus,
-  RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
-  Trash2,
   Wallet,
 } from "lucide-react";
 import type {
@@ -25,6 +21,7 @@ import type {
   VaultUpdateInput,
 } from "@agent-passport/contracts";
 import { AgentAvatar } from "@/components/AgentAvatar";
+import { ConnectedSystems } from "@/components/vault/ConnectedSystems";
 import { getAgentMeta } from "@/lib/agentMeta";
 
 function formatUsd(cents: number): string {
@@ -312,7 +309,8 @@ interface VaultViewProps {
   rootPrincipal: string;
   updatingVault: boolean;
   onUpdateVault: (payload: VaultUpdateInput) => Promise<void>;
-  onRefreshState: () => Promise<void>;
+  onRefreshState?: () => Promise<void>;
+  onUpstreamsChange?: (upstreams: UpstreamMcpServerSummary[]) => void;
 }
 
 export function VaultView({
@@ -322,6 +320,7 @@ export function VaultView({
   updatingVault,
   onUpdateVault,
   onRefreshState,
+  onUpstreamsChange,
 }: VaultViewProps) {
   const [githubTokenInput, setGithubTokenInput] = useState("");
   const [githubRepoInput, setGithubRepoInput] = useState(vault.github_default_repo);
@@ -331,14 +330,6 @@ export function VaultView({
   const [slackToken, setSlackToken] = useState("");
   const [linearToken, setLinearToken] = useState("");
   const [vercelToken, setVercelToken] = useState("");
-
-  // Downstream MCP Proxy registration form
-  const [upstreamId, setUpstreamId] = useState("");
-  const [upstreamName, setUpstreamName] = useState("");
-  const [upstreamUrl, setUpstreamUrl] = useState("");
-  const [upstreamAuth, setUpstreamAuth] = useState("");
-  const [upstreamBusy, setUpstreamBusy] = useState(false);
-  const [upstreamMsg, setUpstreamMsg] = useState<string | null>(null);
 
   // Keep githubRepoInput synced with live state unless user is typing
   useEffect(() => {
@@ -380,61 +371,6 @@ export function VaultView({
     setSlackToken("");
     setLinearToken("");
     setVercelToken("");
-  };
-
-  const handleRegisterUpstream = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!upstreamId.trim() || !upstreamName.trim() || !upstreamUrl.trim()) return;
-    setUpstreamBusy(true);
-    setUpstreamMsg(null);
-    try {
-      const res = await fetch("/api/vault/upstreams", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          upstream_id: upstreamId.trim().toLowerCase(),
-          display_name: upstreamName.trim(),
-          url: upstreamUrl.trim(),
-          ...(upstreamAuth.trim() ? { auth_header: upstreamAuth.trim() } : {}),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      setUpstreamId("");
-      setUpstreamName("");
-      setUpstreamUrl("");
-      setUpstreamAuth("");
-      setUpstreamMsg(
-        data.discovery_error
-          ? `Registered (tool discovery warning: ${data.discovery_error})`
-          : `Registered '${data.upstream?.display_name}' (${data.upstream?.discovered_tools?.length ?? 0} tools discovered)`
-      );
-      await onRefreshState();
-    } catch (err) {
-      setUpstreamMsg(err instanceof Error ? err.message : "Failed to register upstream");
-    } finally {
-      setUpstreamBusy(false);
-    }
-  };
-
-  const handleSyncUpstream = async (id: string) => {
-    setUpstreamBusy(true);
-    try {
-      await fetch(`/api/vault/upstreams/${encodeURIComponent(id)}`, { method: "POST" });
-      await onRefreshState();
-    } finally {
-      setUpstreamBusy(false);
-    }
-  };
-
-  const handleDeleteUpstream = async (id: string) => {
-    setUpstreamBusy(true);
-    try {
-      await fetch(`/api/vault/upstreams/${encodeURIComponent(id)}`, { method: "DELETE" });
-      await onRefreshState();
-    } finally {
-      setUpstreamBusy(false);
-    }
   };
 
   const inputClass =
@@ -662,109 +598,14 @@ export function VaultView({
         </form>
       </div>
 
-      {/* Universal Downstream MCP Vault Proxy */}
-      <div className="rounded-[14px] border border-line bg-canvas p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-line bg-surface">
-              <Globe className="h-4 w-4 text-ink" />
-            </div>
-            <div>
-              <h2 className="text-[15.5px] font-semibold text-ink">
-                Downstream MCP Vault Proxy
-              </h2>
-              <p className="text-[12.5px] text-muted">
-                Wrap any remote Streamable HTTP MCP server with SSRF checks, server-only auth headers, DLP redaction, and Jev review.
-              </p>
-            </div>
-          </div>
-          <span className="rounded-full bg-surface px-2.5 py-0.5 font-mono text-[11.5px] text-muted">
-            {upstreams.length} connected
-          </span>
-        </div>
-
-        {upstreams.length > 0 && (
-          <div className="mt-4 divide-y divide-line rounded-[12px] border border-line">
-            {upstreams.map((u) => (
-              <div key={u.upstream_id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[13px]">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-ink">{u.display_name}</span>
-                    <span className="font-mono text-[11.5px] text-muted">mcp:{u.upstream_id}:*</span>
-                  </div>
-                  <div className="mt-0.5 truncate font-mono text-[11.5px] text-faint">
-                    {u.url} · {u.discovered_tools.length} tools · auth {u.auth_header_masked}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={upstreamBusy}
-                    onClick={() => void handleSyncUpstream(u.upstream_id)}
-                    className="inline-flex items-center gap-1 rounded-[8px] border border-line px-2.5 py-1 text-[12px] text-ink hover:bg-surface"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    <span>Sync</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={upstreamBusy}
-                    onClick={() => void handleDeleteUpstream(u.upstream_id)}
-                    className="inline-flex items-center gap-1 rounded-[8px] border border-block-line px-2.5 py-1 text-[12px] text-block hover:bg-block-soft"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <form onSubmit={handleRegisterUpstream} className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-          <input
-            type="text"
-            required
-            value={upstreamId}
-            onChange={(e) => setUpstreamId(e.target.value)}
-            placeholder="ID (e.g. notion)"
-            className="h-9 rounded-[9px] border border-line bg-canvas px-3 font-mono text-[12px] text-ink focus:border-ink focus:outline-none"
-          />
-          <input
-            type="text"
-            required
-            value={upstreamName}
-            onChange={(e) => setUpstreamName(e.target.value)}
-            placeholder="Display Name (e.g. Notion MCP)"
-            className="h-9 rounded-[9px] border border-line bg-canvas px-3 text-[12.5px] text-ink focus:border-ink focus:outline-none"
-          />
-          <input
-            type="url"
-            required
-            value={upstreamUrl}
-            onChange={(e) => setUpstreamUrl(e.target.value)}
-            placeholder="https://mcp.example.com/mcp"
-            className="h-9 rounded-[9px] border border-line bg-canvas px-3 font-mono text-[12px] text-ink focus:border-ink focus:outline-none"
-          />
-          <input
-            type="password"
-            value={upstreamAuth}
-            onChange={(e) => setUpstreamAuth(e.target.value)}
-            placeholder="Auth header (Bearer ...)"
-            className="h-9 rounded-[9px] border border-line bg-canvas px-3 font-mono text-[12px] text-ink focus:border-ink focus:outline-none"
-          />
-          <div className="flex items-center gap-3 sm:col-span-2 lg:col-span-4">
-            <button
-              type="submit"
-              disabled={upstreamBusy}
-              className="inline-flex h-9 items-center gap-1.5 rounded-[9px] bg-ink px-3.5 text-[12.5px] font-medium text-on-ink hover:bg-ink-2 disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{upstreamBusy ? "Connecting…" : "Add Downstream MCP"}</span>
-            </button>
-            {upstreamMsg && <span className="text-[12.5px] text-muted">{upstreamMsg}</span>}
-          </div>
-        </form>
-      </div>
+      {/* Connected Downstream MCP Systems */}
+      <ConnectedSystems
+        upstreams={upstreams}
+        onUpstreamsChange={(next) => {
+          onUpstreamsChange?.(next);
+          void onRefreshState?.();
+        }}
+      />
 
       {/* Safe Demo Mode Switch */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-[14px] border border-line bg-canvas px-6 py-4">

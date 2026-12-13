@@ -90,9 +90,10 @@ function humanHeadline(trace: TraceEvent): string {
   }
 
   if (trace.status === "PENDING_APPROVAL") {
+    // Neutral wording: this trace keeps PENDING_APPROVAL even after you decide.
     return amount
-      ? `Approve ${amount} payment by ${agent}?`
-      : `Approve action by ${agent}?`;
+      ? `${agent} asked to pay ${amount}`
+      : `${agent} asked for your OK`;
   }
   if (trace.status === "BLOCKED") {
     if (trace.action === "pagos:pay" && amount) {
@@ -219,6 +220,7 @@ export function TraceWaterfall({
             const isInjection = trace.semantic?.injection_detected === true;
             const isZeroLlmBlock =
               trace.deterministic.verdict === "DENY" && !trace.semantic;
+            // Only the live pending list counts; decided traces keep their old status.
             const isPending = pendingSet.has(trace.trace_id);
             const isResolving = resolvingTraceId === trace.trace_id;
             const isExpanded = Boolean(expandedIds[trace.trace_id]);

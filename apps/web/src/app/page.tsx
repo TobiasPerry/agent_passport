@@ -446,7 +446,8 @@ export default function MissionControlPage() {
     setSection("agent");
   }, []);
 
-  // Single authoritative pending count — clears immediately once resolved!
+  // The original trace keeps status PENDING_APPROVAL after it is decided,
+  // so the live list of pending ids is the source of truth.
   const pendingApprovalsCount = state.pending_approval_trace_ids.length;
 
   const inspectedPassport: AgentPassport | null = inspectedPassportId
@@ -537,6 +538,7 @@ export default function MissionControlPage() {
               agents={state.agents}
               passports={state.passports}
               taintedPassportIds={state.tainted_passport_ids}
+              upstreams={state.upstream_mcp_servers ?? []}
               pendingApprovalsCount={pendingApprovalsCount}
               revokingId={revokingId}
               onInspect={(passport) => setInspectedPassportId(passport.passport_id)}
@@ -594,11 +596,14 @@ export default function MissionControlPage() {
           {section === "vault" && (
             <VaultView
               vault={state.vault}
-              upstreams={state.upstream_mcp_servers}
+              upstreams={state.upstream_mcp_servers ?? []}
               rootPrincipal={state.root_principal}
               updatingVault={updatingVault}
               onUpdateVault={handleUpdateVault}
               onRefreshState={refreshState}
+              onUpstreamsChange={(upstreams) =>
+                setState((prev) => ({ ...prev, upstream_mcp_servers: upstreams }))
+              }
             />
           )}
 
@@ -615,6 +620,7 @@ export default function MissionControlPage() {
             <ConnectFlow
               agents={state.agents}
               roles={state.roles ?? []}
+              connectedClients={state.connected_cimd_clients ?? []}
               passports={state.passports}
               developerMode={developerMode}
               onSaveCeiling={handleSaveCeiling}

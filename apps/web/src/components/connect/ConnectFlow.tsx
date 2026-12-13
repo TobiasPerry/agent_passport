@@ -7,11 +7,17 @@ import type {
   AgentProfile,
   AgentRole,
   CapabilityScope,
+  ConnectedCimdClient,
 } from "@agent-passport/contracts";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { ChromePassportCard, passportNumberFor } from "@/components/ChromePassportCard";
 import { HouseRulesEditor } from "@/components/rules/HouseRulesEditor";
-import { CONNECTABLE_AGENT_IDS, getAgentMeta } from "@/lib/agentMeta";
+import {
+  CONNECTABLE_AGENT_IDS,
+  MCP_CLIENT_GUIDES,
+  getAgentMeta,
+  type McpClientGuide,
+} from "@/lib/agentMeta";
 
 type Step = "choose" | "guide" | "done";
 type Choice = (typeof CONNECTABLE_AGENT_IDS)[number] | "other";
@@ -28,6 +34,8 @@ interface ConnectFlowProps {
   agents: AgentProfile[];
   roles: AgentRole[];
   passports: AgentPassport[];
+  /** MCP clients that finished the OAuth consent screen (from /api/state). */
+  connectedClients: ConnectedCimdClient[];
   developerMode: boolean;
   onSaveCeiling: (agentId: string, scope: CapabilityScope) => Promise<void>;
   onSaveHouseRules: (agentId: string, rules: string[]) => Promise<void>;
@@ -70,6 +78,37 @@ function CopyField({ value, label }: { value: string; label: string }) {
         {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
         {copied ? "Copied" : "Copy"}
       </button>
+    </div>
+  );
+}
+
+function CodeBlock({ code, label, caption }: { code: string; label: string; caption?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="overflow-hidden rounded-[10px] bg-ink">
+      <div className="flex items-center justify-between gap-3 border-b border-white/10 py-2 pl-4 pr-2">
+        <span className="truncate font-mono text-[12px] text-[#a1a1a6]">{caption ?? label}</span>
+        <button
+          type="button"
+          aria-label={`Copy ${label}`}
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(code);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1600);
+            } catch {
+              /* clipboard blocked */
+            }
+          }}
+          className="flex h-[28px] shrink-0 items-center gap-1.5 rounded-[7px] bg-[#2a2a2c] px-2.5 text-[12px] font-semibold text-[#f1f1f1] hover:bg-[#3a3a3c]"
+        >
+          {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre className="overflow-x-auto px-4 py-3.5 font-mono text-[12.5px] leading-[1.6] text-[#f1f1f1]">
+        <code>{code}</code>
+      </pre>
     </div>
   );
 }
@@ -203,6 +242,17 @@ const { passport } = await authority.requestPassport({
 });`;
 }
 
+/** Generic MCP client config (Claude Desktop / Cursor style). Not specific to any one agent. */
+function genericMcpSnippet(mcpUrl: string) {
+  return `{
+  "mcpServers": {
+    "agent-passport": {
+      "url": "${mcpUrl}"
+    }
+  }
+}`;
+}
+
 function httpSnippet(origin: string, agentId: string) {
   return `curl -X POST ${origin}/api/passports/request \\
   -H "Content-Type: application/json" \\
@@ -213,6 +263,7 @@ export function ConnectFlow({
   agents,
   roles,
   passports,
+  connectedClients,
   developerMode,
   onSaveCeiling,
   onSaveHouseRules,
@@ -249,6 +300,9 @@ export function ConnectFlow({
     choice === "other" ? otherAgentId || otherCandidates[0]?.agent_id || "" : choice;
   const agent = topAgents.find((a) => a.agent_id === agentId) ?? null;
   const meta = getAgentMeta(agentId || "agent", agent?.display_name);
+  const mcpGuide: McpClientGuide | undefined =
+    choice === "other" ? undefined : MCP_CLIENT_GUIDES[choice];
+  const mcpUrl = `${origin}/api/mcp`;
 
   // Capture initial human_approval_above_cents per agent so switching back to Balanced works!
   useEffect(() => {
@@ -276,9 +330,22 @@ export function ConnectFlow({
     [passports, agentId]
   );
 
+  // MCP agents (OpenClaw, Hermes) check in by approving the OAuth consent screen.
+  const mcpConnected = useMemo(() => {
+    if (!mcpGuide) return null;
+    const fresh = connectedClients
+      .filter((c) => c.verified_at >= startedAt.current)
+      .sort((a, b) => b.verified_at - a.verified_at);
+    const known = mcpGuide.knownClientId
+      ? fresh.find((c) => c.client_id === mcpGuide.knownClientId)
+      : undefined;
+    return known ?? fresh[0] ?? null;
+    // startedAt is a ref reset when the guide opens; step re-runs this memo.
+  }, [mcpGuide, connectedClients, step]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
-    if (step === "guide" && checkedIn) setStep("done");
-  }, [step, checkedIn]);
+    if (step === "guide" && (mcpGuide ? mcpConnected : checkedIn)) setStep("done");
+  }, [step, checkedIn, mcpGuide, mcpConnected]);
 
   const [secondsLeft, setSecondsLeft] = useState(300);
   useEffect(() => {
@@ -367,7 +434,7 @@ export function ConnectFlow({
             </p>
           </div>
 
-          <div className="mt-12 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" role="radiogroup" aria-label="Agent">
+          <div className="mt-12 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3" role="radiogroup" aria-label="Agent">
             {tiles.map((tile) => {
               const selected = choice === tile.id;
               const isOther = tile.id === "other";
@@ -441,11 +508,13 @@ export function ConnectFlow({
               Connect {choice === "other" && !agent ? "a new agent" : meta.name}
             </h1>
             <p className="mt-3 text-[16px] leading-6 text-muted">
-              Point any MCP client at your Passport gateway, or register an Ed25519 agent for headless SDK/HTTP access.
+              {mcpGuide
+                ? `${meta.name} reaches your connected systems through one Agent Passport address. It never sees the keys in your vault.`
+                : "Point any MCP client at your Passport gateway, or register an Ed25519 agent for headless SDK/HTTP access."}
             </p>
 
             {/* Register new custom agent inline when "other" is selected */}
-            {choice === "other" && (
+            {choice === "other" && !mcpGuide && (
               <div className="mt-8 rounded-[14px] border border-line bg-surface p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-[15px] font-semibold text-ink">
@@ -525,6 +594,14 @@ export function ConnectFlow({
               </div>
             )}
 
+            {mcpGuide ? (
+              <McpGuideSteps
+                name={meta.name}
+                guide={mcpGuide}
+                mcpUrl={mcpUrl}
+                secondsLeft={secondsLeft}
+              />
+            ) : (
             <div className="mt-10">
               <GuideStep
                 n={1}
@@ -679,6 +756,7 @@ export function ConnectFlow({
                 )}
               </GuideStep>
             </div>
+            )}
           </div>
 
           <aside className="flex w-full max-w-[360px] shrink-0 flex-col gap-3.5">
@@ -710,11 +788,61 @@ export function ConnectFlow({
               </div>
             )}
             {agent && <CeilingSummary agentName={meta.name} ceiling={agent.ceiling_scope} />}
+            {mcpGuide && (
+              <p className="mt-2.5 text-[13px] leading-[20px] text-muted">
+                You pick what {meta.name} may do on the consent screen. Its passport then lists the built-in
+                services and the tools of your connected systems that it can reach.
+              </p>
+            )}
           </aside>
         </div>
       )}
 
-      {step === "done" && checkedIn && (
+      {step === "done" && mcpGuide && mcpConnected && (
+        <div className="flex flex-1 flex-col items-start gap-12 py-12 lg:flex-row lg:items-center lg:gap-[72px]">
+          <div className="flex max-w-[500px] flex-col">
+            <span className="flex items-center gap-2 text-[14px] font-semibold">
+              <span className="h-2 w-2 rounded-full bg-ink shadow-[0_0_0_4px_rgba(11,11,12,0.12)]" />
+              Approved just now
+            </span>
+            <h1 className="mt-[18px] text-[40px] font-semibold leading-[1.04] tracking-[-0.035em] md:text-[56px]">
+              {meta.name} is connected.
+            </h1>
+            <p className="mt-[18px] text-[17px] leading-[26px] text-muted">
+              It signed in as <span className="font-medium text-ink">{mcpConnected.client_name}</span> from{" "}
+              <span className="font-mono text-[15px] text-ink">{mcpConnected.domain}</span>. Every tool call goes
+              through its passport, and anything outside its limits comes to you first.
+            </p>
+            <div className="mt-9 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onOpenAgent(mcpConnected.agent_id)}
+                className="flex h-[46px] items-center gap-2 rounded-[10px] bg-ink px-5 text-[15px] font-semibold text-on-ink hover:bg-ink-2"
+              >
+                Open {meta.name}&apos;s passport <ArrowRight className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setStep("choose")}
+                className="flex h-[46px] items-center rounded-[10px] border border-line px-[18px] text-[15px] font-semibold hover:bg-surface"
+              >
+                Connect another agent
+              </button>
+            </div>
+          </div>
+          <ChromePassportCard
+            agentId={choice}
+            displayName={meta.name}
+            passportNumber={passportNumberFor(mcpConnected.agent_id)}
+            freedom={freedom}
+            status="active"
+            stampDate={new Date(mcpConnected.verified_at)}
+            width={440}
+          />
+        </div>
+      )}
+
+      {step === "done" && !mcpGuide && checkedIn && (
         <div className="flex flex-1 flex-col items-start gap-12 py-12 lg:flex-row lg:items-center lg:gap-[72px]">
           <div className="flex max-w-[500px] flex-col">
             <span className="flex items-center gap-2 text-[14px] font-semibold">
@@ -824,6 +952,67 @@ function CeilingSummary({
           </span>
         </div>
       ))}
+    </div>
+  );
+}
+
+function McpGuideSteps({
+  name,
+  guide,
+  mcpUrl,
+  secondsLeft,
+}: {
+  name: string;
+  guide: McpClientGuide;
+  mcpUrl: string;
+  secondsLeft: number;
+}) {
+  return (
+    <div className="mt-10">
+      <GuideStep
+        n={1}
+        title={`Add Agent Passport to ${name}`}
+        hint={
+          <>
+            Paste this into <span className="font-mono text-[13px] text-ink">{guide.configPath}</span>. If the file
+            already has MCP servers, add just the <span className="font-mono text-[13px] text-ink">{guide.serverName}</span>{" "}
+            entry.{" "}
+            <a href={guide.docsUrl} target="_blank" rel="noreferrer" className="font-medium text-ink underline underline-offset-2">
+              {name} MCP docs ↗
+            </a>
+          </>
+        }
+      >
+        <CodeBlock code={guide.config(mcpUrl)} label={`${name} config`} caption={guide.configPath} />
+      </GuideStep>
+
+      <GuideStep
+        n={2}
+        title="Approve it on the consent screen"
+        hint={
+          <>
+            {guide.signInHint} Choose what {name} may do, then approve. You can revoke it any time.
+          </>
+        }
+      >
+        {guide.loginCommand && <CodeBlock code={guide.loginCommand} label="login command" caption="Terminal" />}
+      </GuideStep>
+
+      <GuideStep
+        n={3}
+        last
+        pending
+        title={`Wait for ${name} to connect`}
+        hint="This page moves on by itself once you approve."
+      >
+        <div className="flex flex-wrap items-center gap-3 rounded-[10px] bg-surface px-4 py-3.5" aria-live="polite">
+          <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-ask shadow-[0_0_0_4px_rgba(193,125,42,0.18)]" />
+          <span className="text-[14px] font-medium">Waiting for {name} to sign in…</span>
+          <span className="ml-auto text-[13px] text-muted">
+            Listening for {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, "0")}
+          </span>
+        </div>
+      </GuideStep>
     </div>
   );
 }
