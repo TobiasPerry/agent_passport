@@ -4,10 +4,11 @@
 // Passports list as closed covers (Paper artboard "06 · Passports (closed covers)").
 
 import { useEffect, useMemo, useState } from "react";
-import { CornerDownRight, Plus, X } from "lucide-react";
+import { CornerDownRight, FileCheck2 } from "lucide-react";
 import type { AgentPassport, AgentProfile, PassportUsage, UpstreamMcpServerSummary } from "@agent-passport/contracts";
 import { passportNumberFor } from "@/components/ChromePassportCard";
 import { PassportCover, PassportThumb } from "@/components/passports/PassportCover";
+import { VerifyPassportFile } from "@/components/passports/VerifyPassportFile";
 import { getAgentMeta } from "@/lib/agentMeta";
 import {
   type PassportFamily,
@@ -32,7 +33,6 @@ interface PassportsViewProps {
   revokingId: string | null;
   onOpen: (passport: AgentPassport) => void;
   onRevoke: (passportId: string) => Promise<void>;
-  onIssue: (agentId: string, task: string, ttlSeconds: number) => Promise<boolean>;
   onConnectAgent: () => void;
 }
 
@@ -44,11 +44,10 @@ export function PassportsView({
   revokingId,
   onOpen,
   onRevoke,
-  onIssue,
   onConnectAgent,
 }: PassportsViewProps) {
   const [tab, setTab] = useState<Tab>("all");
-  const [issuing, setIssuing] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 30_000);
@@ -80,28 +79,19 @@ export function PassportsView({
         <div className="flex flex-col gap-2">
           <h1 className="text-[34px] font-semibold leading-[1.1] tracking-[-0.03em] md:text-[40px]">Passports</h1>
           <p className="text-[16px] leading-6 text-muted">
-            Each passport covers one task. It expires on its own, or you revoke it.
+            Agents get a passport when they ask for a task. Each one expires on its own, or you revoke it.
           </p>
         </div>
         <button
           type="button"
-          onClick={() => setIssuing(true)}
-          className="flex h-[42px] items-center gap-1.5 rounded-[10px] bg-ink px-4 text-[14px] font-semibold text-on-ink hover:bg-ink-2"
+          onClick={() => setVerifying(true)}
+          className="flex h-[42px] items-center gap-1.5 rounded-[10px] border border-line px-4 text-[14px] font-semibold hover:bg-surface"
         >
-          <Plus className="h-3.5 w-3.5" strokeWidth={2} /> Issue passport
+          <FileCheck2 className="h-3.5 w-3.5" strokeWidth={2} /> Check a passport file
         </button>
       </div>
 
-      {issuing && (
-        <IssuePassportPanel
-          agents={agents.filter((a) => !a.is_sub_agent)}
-          onCancel={() => setIssuing(false)}
-          onIssue={async (agentId, task, ttl) => {
-            const ok = await onIssue(agentId, task, ttl);
-            if (ok) setIssuing(false);
-          }}
-        />
-      )}
+      {verifying && <VerifyPassportFile onClose={() => setVerifying(false)} />}
 
       <div className="mt-8 flex gap-6 overflow-x-auto border-b border-line text-[14px] font-semibold" role="tablist">
         {tabs.map((t) => (
@@ -121,7 +111,7 @@ export function PassportsView({
       </div>
 
       {families.length === 0 ? (
-        <EmptyPassports onIssue={() => setIssuing(true)} onConnectAgent={onConnectAgent} />
+        <EmptyPassports onConnectAgent={onConnectAgent} />
       ) : shown.length === 0 && (tab !== "all" || attention.length === 0) ? (
         <p className="mt-10 text-[15px] text-muted">
           {tab === "all" ? "No valid passports right now." : `No ${STATE_LABEL[tab as PassportState].toLowerCase()} passports.`}
@@ -300,125 +290,19 @@ function FamilyCard({
   );
 }
 
-function EmptyPassports({ onIssue, onConnectAgent }: { onIssue: () => void; onConnectAgent: () => void }) {
+function EmptyPassports({ onConnectAgent }: { onConnectAgent: () => void }) {
   return (
     <div className="mt-12 flex flex-col items-center gap-5 rounded-[18px] border border-line bg-surface px-6 py-14 text-center">
       <PassportCover agentId="agent" number="AP-0000-0000" state="expired" width={150} />
       <div className="flex flex-col gap-1.5">
         <span className="text-[18px] font-semibold tracking-[-0.01em]">No passports yet</span>
         <span className="max-w-[420px] text-[14px] leading-[21px] text-muted">
-          Agents get a passport the first time they ask for a task, or you can issue one yourself.
+          An agent gets its first passport when it asks for a task. Connect one to get started.
         </span>
       </div>
-      <div className="flex flex-wrap justify-center gap-2.5">
-        <button type="button" onClick={onIssue} className="h-10 rounded-[9px] bg-ink px-4 text-[14px] font-semibold text-on-ink hover:bg-ink-2">
-          Issue passport
-        </button>
-        <button type="button" onClick={onConnectAgent} className="h-10 rounded-[9px] border border-line bg-canvas px-4 text-[14px] font-semibold hover:bg-surface-2">
-          Connect an agent
-        </button>
-      </div>
+      <button type="button" onClick={onConnectAgent} className="h-10 rounded-[9px] bg-ink px-4 text-[14px] font-semibold text-on-ink hover:bg-ink-2">
+        Connect an agent
+      </button>
     </div>
-  );
-}
-
-const VALIDITY = [
-  { label: "15 min", seconds: 900 },
-  { label: "1 hour", seconds: 3600 },
-  { label: "1 day", seconds: 86400 },
-];
-
-function IssuePassportPanel({
-  agents,
-  onIssue,
-  onCancel,
-}: {
-  agents: AgentProfile[];
-  onIssue: (agentId: string, task: string, ttl: number) => Promise<void>;
-  onCancel: () => void;
-}) {
-  const [agentId, setAgentId] = useState(agents[0]?.agent_id ?? "");
-  const [task, setTask] = useState("");
-  const [ttl, setTtl] = useState(3600);
-  const [busy, setBusy] = useState(false);
-  const agent = agents.find((a) => a.agent_id === agentId);
-  const endorsements = agent?.house_rules?.length ?? 0;
-
-  return (
-    <form
-      onSubmit={async (e) => {
-        e.preventDefault();
-        if (!agentId || !task.trim()) return;
-        setBusy(true);
-        try {
-          await onIssue(agentId, task.trim(), ttl);
-        } finally {
-          setBusy(false);
-        }
-      }}
-      className="mt-6 flex flex-col gap-4 rounded-[16px] border border-line p-5"
-    >
-      <div className="flex items-center justify-between">
-        <span className="text-[16px] font-semibold">Issue a passport</span>
-        <button type="button" onClick={onCancel} aria-label="Cancel" className="rounded-[6px] p-1 text-muted hover:bg-surface hover:text-ink">
-          <X className="h-4 w-4" />
-        </button>
-      </div>
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_1fr_auto]">
-        <label className="flex flex-col gap-1.5 text-[13px] font-medium text-muted">
-          Holder
-          <select
-            value={agentId}
-            onChange={(e) => setAgentId(e.target.value)}
-            className="h-10 rounded-[9px] border border-line bg-canvas px-2.5 text-[14px] text-ink"
-          >
-            {agents.map((a) => (
-              <option key={a.agent_id} value={a.agent_id}>
-                {getAgentMeta(a.agent_id, a.display_name).name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex flex-col gap-1.5 text-[13px] font-medium text-muted">
-          Purpose of travel
-          <input
-            value={task}
-            onChange={(e) => setTask(e.target.value)}
-            placeholder="e.g. Fix the login timeout and open a pull request"
-            className="h-10 rounded-[9px] border border-line bg-canvas px-3 text-[14px] text-ink placeholder:text-faint focus:border-ink focus:outline-none"
-          />
-        </label>
-        <div className="flex flex-col gap-1.5 text-[13px] font-medium text-muted">
-          Valid for
-          <div className="flex h-10 items-center gap-1 rounded-[9px] bg-surface p-1">
-            {VALIDITY.map((v) => (
-              <button
-                key={v.seconds}
-                type="button"
-                onClick={() => setTtl(v.seconds)}
-                className={`h-8 rounded-[7px] px-2.5 text-[13px] font-semibold ${
-                  ttl === v.seconds ? "bg-canvas text-ink shadow-[0_0_0_1px_var(--color-line)]" : "text-muted"
-                }`}
-              >
-                {v.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-[13px] text-muted">
-          Border control picks the visas this purpose needs, within the agent&apos;s limits.
-          {endorsements > 0 && ` Carries ${endorsements} endorsement${endorsements > 1 ? "s" : ""}.`}
-        </span>
-        <button
-          type="submit"
-          disabled={busy || !task.trim() || !agentId}
-          className="h-10 rounded-[9px] bg-ink px-4 text-[14px] font-semibold text-on-ink hover:bg-ink-2 disabled:opacity-50"
-        >
-          {busy ? "Issuing…" : "Issue passport"}
-        </button>
-      </div>
-    </form>
   );
 }

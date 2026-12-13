@@ -29,7 +29,7 @@ interface PassportBookletViewProps {
   revokingId: string | null;
   onClose: () => void;
   onOpen: (passport: AgentPassport) => void;
-  onRevoke: (passportId: string) => Promise<void>;
+  onRevoke: (passportId: string, rollback?: boolean) => Promise<void>;
   onShowProof: (passport: AgentPassport) => void;
   onTravelLog: () => void;
 }
@@ -314,6 +314,17 @@ export function PassportBookletView({
             >
               {revokingId === passport.passport_id ? "Revoking…" : "Revoke passport"}
             </button>
+            {[passport, ...subs].some((p) => (usage?.[p.passport_id]?.calls ?? 0) > 0) && (
+              <button
+                type="button"
+                disabled={revokingId === passport.passport_id}
+                onClick={() => onRevoke(passport.passport_id, true)}
+                title="Revokes it and reverses what it did, where that is possible"
+                className="h-[42px] rounded-[10px] bg-block px-4 text-[14px] font-semibold text-white hover:opacity-90 disabled:opacity-60"
+              >
+                Revoke &amp; undo actions
+              </button>
+            )}
           </>
         )}
       </div>

@@ -446,28 +446,6 @@ export default function MissionControlPage() {
     [showBanner]
   );
 
-  const handleSendTestCheckIn = useCallback(
-    async (agentId: string) => {
-      try {
-        const res = await fetch("/api/passports/request", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            agent_id: agentId,
-            task: "Check in with Agent Passport: read the repository README",
-            ttl_seconds: 600,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || `Check-in failed (HTTP ${res.status})`);
-        await refreshState();
-      } catch (err) {
-        showBanner("error", err instanceof Error ? err.message : "Check-in failed");
-      }
-    },
-    [refreshState, showBanner]
-  );
-
   const navigate = useCallback((next: ShellSection) => {
     setSection(next);
     if (next !== "agent") setOpenAgentId(null);
@@ -479,36 +457,6 @@ export default function MissionControlPage() {
     setSection("passport");
     window.scrollTo({ top: 0 });
   }, []);
-
-  // "Issue passport": the same request an agent makes for a task.
-  const handleIssuePassport = useCallback(
-    async (agentId: string, task: string, ttlSeconds: number) => {
-      try {
-        const res = await fetch("/api/passports/request", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ agent_id: agentId, task, ttl_seconds: ttlSeconds }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || `Issue failed (HTTP ${res.status})`);
-        await refreshState();
-        if (res.status === 202 || data.status === "PENDING_APPROVAL") {
-          showBanner(
-            "info",
-            "Spending passport waiting at Checkpoint",
-            { label: "Open Checkpoint", section: "approvals" }
-          );
-        } else {
-          showBanner("info", "Passport issued");
-        }
-        return true;
-      } catch (err) {
-        showBanner("error", err instanceof Error ? err.message : "Could not issue passport");
-        return false;
-      }
-    },
-    [refreshState, showBanner]
-  );
 
   const openAgent = useCallback((agentId: string) => {
     setOpenAgentId(agentId);
@@ -624,7 +572,6 @@ export default function MissionControlPage() {
               revokingId={revokingId}
               onOpen={openPassport}
               onRevoke={handleRevoke}
-              onIssue={handleIssuePassport}
               onConnectAgent={() => navigate("connect")}
             />
           )}
@@ -724,11 +671,9 @@ export default function MissionControlPage() {
               vault={state.vault}
               upstreams={state.upstream_mcp_servers ?? []}
               passports={state.passports}
-              developerMode={developerMode}
               onSaveCeiling={handleSaveCeiling}
               onSaveHouseRules={handleSaveHouseRules}
               onRegisterAgent={handleRegisterAgent}
-              onSendTestCheckIn={handleSendTestCheckIn}
               onOpenAgent={openAgent}
               onCancel={() => navigate("passports")}
             />

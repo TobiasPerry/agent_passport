@@ -42,7 +42,6 @@ interface ConnectFlowProps {
   /** Vault keys and connected systems, to choose which of them the agent may use. */
   vault: VaultSummary;
   upstreams: UpstreamMcpServerSummary[];
-  developerMode: boolean;
   onSaveCeiling: (agentId: string, scope: CapabilityScope) => Promise<void>;
   onSaveHouseRules: (agentId: string, rules: string[]) => Promise<void>;
   onRegisterAgent: (input: {
@@ -51,7 +50,6 @@ interface ConnectFlowProps {
     role_id: string;
     pubkey?: string;
   }) => Promise<{ agent: AgentProfile; generated_privkey?: string } | null>;
-  onSendTestCheckIn: (agentId: string) => Promise<void>;
   onOpenAgent: (agentId: string) => void;
   onCancel: () => void;
 }
@@ -273,11 +271,9 @@ export function ConnectFlow({
   connectedClients,
   vault,
   upstreams,
-  developerMode,
   onSaveCeiling,
   onSaveHouseRules,
   onRegisterAgent,
-  onSendTestCheckIn,
   onOpenAgent,
   onCancel,
 }: ConnectFlowProps) {
@@ -294,7 +290,6 @@ export function ConnectFlow({
 
   const [freedom, setFreedom] = useState<Freedom>("Balanced");
   const [protocolTab, setProtocolTab] = useState<ProtocolTab>("mcp");
-  const [sending, setSending] = useState(false);
   const startedAt = useRef<number>(Date.now());
   const baselineHitlRef = useRef<Record<string, number | undefined>>({});
 
@@ -771,23 +766,6 @@ export function ConnectFlow({
                     Listening for {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, "0")}
                   </span>
                 </div>
-                {developerMode && agentId && (
-                  <button
-                    type="button"
-                    disabled={sending}
-                    onClick={async () => {
-                      setSending(true);
-                      try {
-                        await onSendTestCheckIn(agentId);
-                      } finally {
-                        setSending(false);
-                      }
-                    }}
-                    className="w-fit rounded-[8px] border border-line px-3 py-1.5 font-mono text-[12px] text-muted hover:bg-surface hover:text-ink disabled:opacity-60"
-                  >
-                    {sending ? "Sending…" : `Developer: send a test check-in as ${agentId}`}
-                  </button>
-                )}
               </GuideStep>
             </div>
             )}
