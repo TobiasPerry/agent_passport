@@ -259,7 +259,11 @@ export async function runDemoScenario(input: DemoRunInput): Promise<Result> {
           }
           const m = await requestAgentPassport({
             agent_id,
-            task: c.task ?? `Perform ${c.action} on ${c.resource ?? repo}${c.amount_cents ? ` up to $${c.amount_cents / 100}` : ""}`,
+            task:
+              c.task ??
+              (c.action === "pagos:pay"
+                ? `Pay ${c.resource ?? "vercel.com"} up to $${(c.amount_cents ?? 0) / 100}`
+                : `Perform ${c.action} on ${c.resource ?? repo}`),
           });
           if (!m.ok) return failed(scenario, "Mint", m);
           passport = m.passport;
