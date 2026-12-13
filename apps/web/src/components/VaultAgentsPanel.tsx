@@ -15,10 +15,12 @@ import {
 import type {
   AgentPassport,
   AgentProfile,
+  UpstreamMcpServerSummary,
   VaultSummary,
   VaultUpdateInput,
 } from "@agent-passport/contracts";
 import { AgentAvatar } from "@/components/AgentAvatar";
+import { ConnectedSystems } from "@/components/vault/ConnectedSystems";
 import { getAgentMeta } from "@/lib/agentMeta";
 
 // OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
@@ -268,6 +270,8 @@ interface VaultViewProps {
   rootPrincipal: string;
   updatingVault: boolean;
   onUpdateVault: (payload: VaultUpdateInput) => Promise<void>;
+  upstreams: UpstreamMcpServerSummary[];
+  onUpstreamsChange: (upstreams: UpstreamMcpServerSummary[]) => void;
 }
 
 export function VaultView({
@@ -275,6 +279,8 @@ export function VaultView({
   rootPrincipal,
   updatingVault,
   onUpdateVault,
+  upstreams,
+  onUpstreamsChange,
 }: VaultViewProps) {
   const [githubTokenInput, setGithubTokenInput] = useState("");
   const [githubRepoInput, setGithubRepoInput] = useState(
@@ -462,6 +468,8 @@ export function VaultView({
           </div>
         </div>
       </div>
+
+      <ConnectedSystems upstreams={upstreams} onUpstreamsChange={onUpstreamsChange} />
 
       {/* Safe Demo Mode Switch */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-[14px] border border-line bg-canvas px-6 py-4">

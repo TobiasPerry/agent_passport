@@ -517,6 +517,7 @@ export default function MissionControlPage() {
               rootPubkey={state.root_pubkey}
               agents={state.agents}
               passports={state.passports}
+              upstreams={state.upstream_mcp_servers ?? []}
               pendingApprovalsCount={pendingApprovalsCount}
               revokingId={revokingId}
               onInspect={(passport) => setInspectedPassportId(passport.passport_id)}
@@ -569,6 +570,10 @@ export default function MissionControlPage() {
               rootPrincipal={state.root_principal}
               updatingVault={updatingVault}
               onUpdateVault={handleUpdateVault}
+              upstreams={state.upstream_mcp_servers ?? []}
+              onUpstreamsChange={(upstreams) =>
+                setState((prev) => ({ ...prev, upstream_mcp_servers: upstreams }))
+              }
             />
           )}
 
@@ -584,6 +589,7 @@ export default function MissionControlPage() {
           {section === "connect" && (
             <ConnectFlow
               agents={state.agents}
+              connectedClients={state.connected_cimd_clients ?? []}
               passports={state.passports}
               developerMode={developerMode}
               onSaveCeiling={handleSaveCeiling}
