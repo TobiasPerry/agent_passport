@@ -68,10 +68,10 @@ function renderBlock(block: DocBlock, key: number): ReactNode {
       return (
         <div
           key={key}
-          className="flex flex-wrap items-center gap-2.5 rounded-[10px] border border-line bg-canvas px-4 py-3 text-[13.5px] leading-[1.55] text-ink-2"
+          className="flex items-start gap-2.5 rounded-[10px] border border-line bg-canvas px-4 py-3 text-[13.5px] leading-[1.55] text-ink-2"
         >
-          <Flag className="h-4 w-4 shrink-0 text-muted" strokeWidth={1.6} />
-          <span>
+          <Flag className="mt-[3px] h-4 w-4 shrink-0 text-muted" strokeWidth={1.6} />
+          <span className="min-w-0 flex-1">
             {block.text}
             {block.linkLabel && block.linkHref && (
               <>

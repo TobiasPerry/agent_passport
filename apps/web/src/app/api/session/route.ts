@@ -47,13 +47,13 @@ export async function POST(request: Request) {
 /** Only a path on this site, so the login form can't be used to send someone elsewhere. */
 function safeNext(value: FormDataEntryValue | null): string {
   const next = typeof value === "string" ? value : "";
-  return next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") && !next.startsWith("/login") ? next : "/";
+  return next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") && !next.startsWith("/login") ? next : "/passports";
 }
 
 function loginUrl(next: string, wrong: boolean): string {
   const params = new URLSearchParams();
   if (wrong) params.set("wrong", "1");
-  if (next !== "/") params.set("next", next);
+  if (next !== "/passports") params.set("next", next);
   const query = params.toString();
   return query ? `/login?${query}` : "/login";
 }

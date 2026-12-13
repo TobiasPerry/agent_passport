@@ -532,6 +532,8 @@ export const VaultUpdateInputSchema = z.object({
   github_default_repo: z.string().optional(),
   mock_mode: z.boolean().optional(),
   service_tokens: z.record(z.string()).optional(),
+  /** Preset services ("github", "slack", ...) whose stored key should be forgotten. */
+  remove_service_tokens: z.array(z.string()).optional(),
   update_ceiling: z
     .object({
       agent_id: z.string(),

@@ -174,71 +174,37 @@ export function DocsShell({ children, toc, searchEntries }: DocsShellProps) {
     return () => observer.disconnect();
   }, [toc, pathname]);
 
-  const topLinks = [
-    { label: "Concepts", href: "/docs/concepts", match: "/docs/concepts" },
-    { label: "Guides", href: "/docs/guides", match: "/docs/guides" },
-    { label: "SDK", href: "/docs/sdk", match: "/docs/sdk" },
-    { label: "API", href: "/docs/api-reference", match: "/docs/api-reference" },
-  ];
-
   return (
     <div className="min-h-screen bg-canvas text-ink">
       {/* Top sticky header */}
       <header className="sticky top-0 z-40 h-14 border-b border-line bg-canvas/95 backdrop-blur">
         <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between px-4 sm:px-6">
-          <div className="flex items-center gap-6">
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen((v) => !v)}
-                aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] text-muted hover:bg-surface hover:text-ink lg:hidden"
-              >
-                {mobileMenuOpen ? (
-                  <X className="h-4 w-4" strokeWidth={1.7} />
-                ) : (
-                  <Menu className="h-4 w-4" strokeWidth={1.7} />
-                )}
-              </button>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-[7px] text-muted hover:bg-surface hover:text-ink lg:hidden"
+            >
+              {mobileMenuOpen ? (
+                <X className="h-4 w-4" strokeWidth={1.7} />
+              ) : (
+                <Menu className="h-4 w-4" strokeWidth={1.7} />
+              )}
+            </button>
 
-              <Link
-                href="/"
-                className="flex items-center gap-2 text-ink transition-opacity hover:opacity-80"
-                aria-label="Agent Passport Home"
-              >
-                <span className="flex h-[24px] w-[20px] items-center justify-center rounded-[4px] bg-ink">
-                  <Globe className="h-3.5 w-3.5 text-on-ink" strokeWidth={1.5} />
-                </span>
-              </Link>
-              <span className="text-[18px] font-light text-line-strong select-none">
-                /
+            <Link
+              href="/"
+              className="flex items-center gap-2.5 text-ink transition-opacity hover:opacity-80"
+              aria-label="Agent Passport Home"
+            >
+              <span className="flex h-[24px] w-[20px] items-center justify-center rounded-[4px] bg-ink">
+                <Globe className="h-3.5 w-3.5 text-on-ink" strokeWidth={1.5} />
               </span>
-              <Link
-                href="/docs"
-                className="text-[15px] font-semibold tracking-[-0.015em] text-ink"
-              >
-                Docs
-              </Link>
-            </div>
-
-            <nav aria-label="Primary documentation sections" className="hidden items-center gap-5 md:flex">
-              {topLinks.map((link) => {
-                const active = pathname.startsWith(link.match);
-                return (
-                  <Link
-                    key={link.href}
-                    href={link.href}
-                    className={`text-[13.5px] transition-colors ${
-                      active
-                        ? "font-medium text-ink"
-                        : "font-normal text-muted hover:text-ink"
-                    }`}
-                  >
-                    {link.label}
-                  </Link>
-                );
-              })}
-            </nav>
+              <span className="text-[15px] font-semibold tracking-[-0.015em]">
+                Agent Passport
+              </span>
+            </Link>
           </div>
 
           <div className="flex items-center gap-2">
@@ -252,7 +218,7 @@ export function DocsShell({ children, toc, searchEntries }: DocsShellProps) {
               <span className="hidden sm:inline">Search</span>
             </button>
             <Link
-              href="/"
+              href="/passports"
               className="hidden h-8 items-center rounded-[7px] border border-line bg-canvas px-3 text-[13px] font-medium text-ink transition-colors hover:bg-surface sm:inline-flex"
             >
               Mission Control

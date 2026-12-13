@@ -14,8 +14,11 @@ import type {
   EffectivePermissions,
   McpToolDescriptor,
   SystemStateSnapshot,
+  UpstreamMcpServerSummary,
+  VaultSummary,
 } from "@agent-passport/contracts";
 import { ChromePassportCard, passportNumberFor } from "@/components/ChromePassportCard";
+import { VaultAccessPicker } from "@/components/connect/VaultAccessPicker";
 import { HouseRulesEditor } from "@/components/rules/HouseRulesEditor";
 import { getAgentMeta } from "@/lib/agentMeta";
 
@@ -23,6 +26,9 @@ interface AgentDetailProps {
   agent: AgentProfile;
   passports: AgentPassport[];
   roles: AgentRole[];
+  vault: VaultSummary;
+  upstreams: UpstreamMcpServerSummary[];
+  onSaveCeiling: (agentId: string, scope: CapabilityScope) => Promise<void>;
   revokingId: string | null;
   onBack: () => void;
   onEditLimits: (agent: AgentProfile) => void;
@@ -33,7 +39,7 @@ interface AgentDetailProps {
   onNotify: (kind: "error" | "info", text: string) => void;
 }
 
-type Tab = "rules" | "permissions" | "passports";
+type Tab = "vault" | "rules" | "permissions" | "passports";
 
 interface LivePermissions {
   effective?: EffectivePermissions;
@@ -83,6 +89,9 @@ export function AgentDetail({
   agent,
   passports,
   roles,
+  vault,
+  upstreams,
+  onSaveCeiling,
   revokingId,
   onBack,
   onEditLimits,
@@ -92,8 +101,9 @@ export function AgentDetail({
   onStateChange,
   onNotify,
 }: AgentDetailProps) {
-  const [tab, setTab] = useState<Tab>("rules");
+  const [tab, setTab] = useState<Tab>("vault");
   const [busy, setBusy] = useState(false);
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [live, setLive] = useState<LivePermissions | null>(null);
   const [editingRoles, setEditingRoles] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
@@ -147,6 +157,22 @@ export function AgentDetail({
     };
     // liveKey covers every input that changes the answer.
   }, [liveKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const remove = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/agents/${encodeURIComponent(agent.agent_id)}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      onNotify("info", `${meta.name} was removed`);
+      // Leave first: once the new state arrives this agent no longer exists to show.
+      onBack();
+      if (data.state) onStateChange(data.state as SystemStateSnapshot);
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : "Could not remove the agent");
+      setBusy(false);
+    }
+  };
 
   const patch = async (body: Record<string, unknown>, done: string) => {
     setBusy(true);
@@ -238,6 +264,37 @@ export function AgentDetail({
             >
               {stopped ? `Resume ${meta.name}` : `Suspend ${meta.name}`}
             </button>
+            {confirmingRemove ? (
+              <span className="flex h-10 items-center gap-2 rounded-[9px] border border-block-line bg-block-soft pl-3.5 pr-1.5">
+                <span className="text-[13.5px] text-block">
+                  Remove {meta.name}
+                  {active.length > 0 ? ` and revoke its ${active.length === 1 ? "passport" : `${active.length} passports`}` : ""}?
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void remove()}
+                  className="flex h-7 items-center rounded-[7px] bg-block px-2.5 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-60"
+                >
+                  {busy ? "Removing…" : "Remove"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingRemove(false)}
+                  className="flex h-7 items-center rounded-[7px] px-2 text-[13px] font-semibold text-muted hover:text-ink"
+                >
+                  Keep
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmingRemove(true)}
+                className="flex h-10 items-center rounded-[9px] border border-line px-4 text-[14px] font-semibold text-muted hover:border-block-line hover:bg-block-soft hover:text-block"
+              >
+                Remove agent
+              </button>
+            )}
             {active.length > 0 && (
               <>
                 <button
@@ -269,6 +326,7 @@ export function AgentDetail({
       <div className="mt-10 flex gap-7 border-b border-line text-[14px] font-semibold" role="tablist">
         {(
           [
+            ["vault", "Vault access"],
             ["rules", "Endorsements"],
             ["permissions", "Permissions"],
             ["passports", `Passports issued · ${mine.length}`],
@@ -286,6 +344,26 @@ export function AgentDetail({
           </button>
         ))}
       </div>
+
+      {tab === "vault" && (
+        <section className="mt-7 flex max-w-[860px] flex-col gap-4">
+          <div className="flex flex-col gap-1">
+            <h2 className="text-[20px] font-semibold tracking-[-0.02em]">Vault access</h2>
+            <p className="text-[14px] text-muted">
+              Which of your keys and connected systems {meta.name} may ask for. It never sees the keys, and every
+              passport still needs your approval.
+            </p>
+          </div>
+          <VaultAccessPicker
+            agent={agent}
+            agentName={meta.name}
+            roles={roles}
+            vault={vault}
+            upstreams={upstreams}
+            onSaveCeiling={onSaveCeiling}
+          />
+        </section>
+      )}
 
       {tab === "rules" && (
         <section className="mt-7 flex max-w-[860px] flex-col gap-4">

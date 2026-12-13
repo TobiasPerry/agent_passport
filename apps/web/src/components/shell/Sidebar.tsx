@@ -2,17 +2,8 @@
 
 // OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
 import Link from "next/link";
-import { Activity, BookOpen, Bot, Check, Code2, FileText, Globe, Lock, LogIn, Plus } from "lucide-react";
-
-export type ShellSection =
-  | "passports"
-  | "approvals"
-  | "agents"
-  | "vault"
-  | "activity"
-  | "connect"
-  | "agent"
-  | "passport";
+import { usePathname } from "next/navigation";
+import { Activity, BookOpen, Bot, Check, FileText, Globe, Lock, LogIn, Plus } from "lucide-react";
 
 export interface SignedInPrincipal {
   principal_id: string;
@@ -23,24 +14,19 @@ export interface SignedInPrincipal {
 }
 
 interface SidebarProps {
-  active: ShellSection;
-  onNavigate: (section: ShellSection) => void;
   pendingApprovals: number;
   agentCount: number;
-  developerMode: boolean;
-  onToggleDeveloperMode: () => void;
   rootPrincipal: string;
   signedInPrincipal?: SignedInPrincipal | null;
   mockMode: boolean;
 }
 
-// `developer` items (roles, policy files, raw limits) only show with Developer mode on.
-const NAV: { id: ShellSection; label: string; icon: typeof BookOpen; developer?: boolean }[] = [
-  { id: "passports", label: "Passports", icon: BookOpen },
-  { id: "approvals", label: "Checkpoint", icon: Check },
-  { id: "activity", label: "Travel log", icon: Activity },
-  { id: "vault", label: "Vault", icon: Lock },
-  { id: "agents", label: "Agents", icon: Bot, developer: true },
+const NAV: { href: string; match: string; label: string; icon: typeof BookOpen }[] = [
+  { href: "/passports", match: "/passports", label: "Passports", icon: BookOpen },
+  { href: "/approvals", match: "/approvals", label: "Checkpoint", icon: Check },
+  { href: "/activity", match: "/activity", label: "Travel log", icon: Activity },
+  { href: "/vault", match: "/vault", label: "Vault", icon: Lock },
+  { href: "/agents", match: "/agents", label: "Agents", icon: Bot },
 ];
 
 function principalLabel(rootPrincipal: string) {
@@ -50,37 +36,33 @@ function principalLabel(rootPrincipal: string) {
 }
 
 export function Sidebar({
-  active,
-  onNavigate,
   pendingApprovals,
   agentCount,
-  developerMode,
-  onToggleDeveloperMode,
   rootPrincipal,
   signedInPrincipal = null,
   mockMode,
 }: SidebarProps) {
+  const pathname = usePathname();
   const who = signedInPrincipal
     ? {
         name: signedInPrincipal.display_name,
         initials: signedInPrincipal.display_name.slice(0, 2).toUpperCase(),
       }
     : principalLabel(rootPrincipal);
-  const inConnect = active === "connect";
-  const navActive: ShellSection = active === "agent" ? "agents" : active === "passport" ? "passports" : active;
+  const inConnect = pathname.startsWith("/connect");
 
   return (
     <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col gap-7 border-r border-line bg-surface px-4 pb-5 pt-6 md:flex">
-      <div className="flex items-center gap-2.5 px-2">
+      <Link href="/" className="flex items-center gap-2.5 px-2 transition-opacity hover:opacity-80">
         <span className="flex h-[34px] w-7 items-center justify-center rounded-[5px] bg-ink">
           <Globe className="h-4 w-4 text-on-ink" strokeWidth={1.4} />
         </span>
         <span className="text-[16px] font-semibold tracking-[-0.01em]">Agent Passport</span>
-      </div>
+      </Link>
 
-      <button
-        type="button"
-        onClick={() => onNavigate("connect")}
+      <Link
+        href="/connect"
+        aria-current={inConnect ? "page" : undefined}
         className={`flex h-[38px] items-center gap-2 rounded-[9px] px-3 text-[14px] font-semibold transition-colors ${
           inConnect
             ? "bg-ink text-on-ink"
@@ -89,24 +71,23 @@ export function Sidebar({
       >
         <Plus className="h-4 w-4" strokeWidth={1.8} />
         Connect an agent
-      </button>
+      </Link>
 
       <nav className="flex flex-col gap-0.5" aria-label="Main">
-        {NAV.filter((item) => developerMode || !item.developer).map(({ id, label, icon: Icon }) => {
-          const isActive = navActive === id;
+        {NAV.map(({ href, match, label, icon: Icon }) => {
+          const isActive = pathname === match || pathname.startsWith(`${match}/`);
           const badge =
-            id === "approvals" && pendingApprovals > 0 ? (
+            href === "/approvals" && pendingApprovals > 0 ? (
               <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-ask px-1.5 text-[11px] font-semibold text-white">
                 {pendingApprovals}
               </span>
-            ) : id === "agents" && agentCount > 0 ? (
+            ) : href === "/agents" && agentCount > 0 ? (
               <span className="ml-auto text-[12px] text-muted">{agentCount}</span>
             ) : null;
           return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onNavigate(id)}
+            <Link
+              key={href}
+              href={href}
               aria-current={isActive ? "page" : undefined}
               className={`flex h-9 items-center gap-2.5 rounded-[8px] px-2.5 text-[14px] transition-colors ${
                 isActive
@@ -117,7 +98,7 @@ export function Sidebar({
               <Icon className="h-[18px] w-[18px] shrink-0" strokeWidth={1.5} />
               {label}
               {badge}
-            </button>
+            </Link>
           );
         })}
       </nav>
@@ -135,23 +116,6 @@ export function Sidebar({
           <FileText className="h-4 w-4" strokeWidth={1.5} />
           Documentation
         </Link>
-        <button
-          type="button"
-          onClick={onToggleDeveloperMode}
-          role="switch"
-          aria-checked={developerMode}
-          className="flex items-center gap-2.5 px-2.5 text-[13px] font-medium text-muted hover:text-ink"
-        >
-          <Code2 className="h-4 w-4" strokeWidth={1.5} />
-          Developer mode
-          <span
-            className={`ml-auto flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
-              developerMode ? "justify-end bg-ink" : "justify-start bg-line-strong"
-            }`}
-          >
-            <span className="h-3 w-3 rounded-full bg-white" />
-          </span>
-        </button>
         <div className="border-t border-line px-2.5 pt-3">
           {signedInPrincipal ? (
             <div className="flex items-center gap-2.5">
@@ -189,17 +153,23 @@ export function Sidebar({
 
 /** Compact top bar + tab row for small screens, where the sidebar is hidden. */
 export function MobileNav({
-  active,
-  onNavigate,
   pendingApprovals,
   signedInPrincipal = null,
-}: Pick<SidebarProps, "active" | "onNavigate" | "pendingApprovals" | "signedInPrincipal">) {
-  const navActive: ShellSection = active === "agent" ? "agents" : active === "passport" ? "passports" : active;
+}: Pick<SidebarProps, "pendingApprovals" | "signedInPrincipal">) {
+  const pathname = usePathname();
   return (
     <div className="sticky top-0 z-30 border-b border-line bg-canvas/95 backdrop-blur md:hidden">
       <div className="flex items-center justify-between px-4 py-3">
-        <span className="text-[15px] font-semibold">Agent Passport</span>
+        <Link href="/" className="text-[15px] font-semibold">
+          Agent Passport
+        </Link>
         <div className="flex items-center gap-2">
+          <Link
+            href="/docs"
+            className="flex h-8 items-center rounded-[8px] border border-line px-2.5 text-[12.5px] font-medium text-muted hover:bg-surface hover:text-ink"
+          >
+            Docs
+          </Link>
           {signedInPrincipal?.can_switch !== false && (
             <a
               href="/login"
@@ -208,29 +178,31 @@ export function MobileNav({
               {signedInPrincipal ? signedInPrincipal.display_name.split(" ")[0] : "Sign in"}
             </a>
           )}
-          <button
-            type="button"
-            onClick={() => onNavigate("connect")}
+          <Link
+            href="/connect"
             className="flex h-8 items-center gap-1.5 rounded-[8px] bg-ink px-2.5 text-[13px] font-semibold text-on-ink"
           >
             <Plus className="h-3.5 w-3.5" /> Connect
-          </button>
+          </Link>
         </div>
       </div>
       <div className="flex gap-1 overflow-x-auto px-3 pb-2">
-        {NAV.filter((item) => !item.developer).map(({ id, label }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => onNavigate(id)}
-            className={`shrink-0 rounded-full px-3 py-1 text-[13px] font-medium ${
-              navActive === id ? "bg-ink text-on-ink" : "text-muted"
-            }`}
-          >
-            {label}
-            {id === "approvals" && pendingApprovals > 0 ? ` · ${pendingApprovals}` : ""}
-          </button>
-        ))}
+        {NAV.map(({ href, match, label }) => {
+          const isActive = pathname === match || pathname.startsWith(`${match}/`);
+          return (
+            <Link
+              key={href}
+              href={href}
+              aria-current={isActive ? "page" : undefined}
+              className={`shrink-0 rounded-full px-3 py-1 text-[13px] font-medium ${
+                isActive ? "bg-ink text-on-ink" : "text-muted"
+              }`}
+            >
+              {label}
+              {href === "/approvals" && pendingApprovals > 0 ? ` · ${pendingApprovals}` : ""}
+            </Link>
+          );
+        })}
       </div>
     </div>
   );

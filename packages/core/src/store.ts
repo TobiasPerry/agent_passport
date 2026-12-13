@@ -1458,6 +1458,44 @@ export function setAgentStatus(
   return agent;
 }
 
+/**
+ * Removes an agent for good: its passports are revoked (helpers' ones with them), what it was
+ * waiting on is dropped, and every credential it could sign in with stops working. Passports and
+ * the log stay, so the record of what it did is intact.
+ */
+export function removeAgent(
+  agentId: string
+): { ok: true; revoked_ids: string[] } | { ok: false; error: string } {
+  const s = getStore();
+  if (!s.agents.has(agentId)) return { ok: false, error: `Agent '${agentId}' not found` };
+
+  const revoked_ids: string[] = [];
+  for (const p of [...s.passports.values()]) {
+    if (p.subject_agent_id === agentId && p.status === "ACTIVE") {
+      revoked_ids.push(...cascadeStatusChange(p.passport_id, "REVOKED", `Agent '${agentId}' was removed`));
+    }
+  }
+  for (const [traceId, draft] of s.pendingPassports) {
+    if (draft.agent_id === agentId) s.pendingPassports.delete(traceId);
+  }
+  for (const [traceId, request] of s.pendingApprovals) {
+    if (request.passport.subject_agent_id === agentId) s.pendingApprovals.delete(traceId);
+  }
+  for (const [hash, holder] of s.connectionKeys) {
+    if (holder === agentId) s.connectionKeys.delete(hash);
+  }
+  for (const [clientId, client] of s.connectedCimdClients) {
+    if (client.agent_id === agentId) s.connectedCimdClients.delete(clientId);
+  }
+  for (const tokens of [s.oauth.authCodes, s.oauth.accessTokens, s.oauth.refreshTokens]) {
+    for (const [key, token] of tokens as Map<string, { agent_id: string }>) {
+      if (token.agent_id === agentId) tokens.delete(key);
+    }
+  }
+  s.agents.delete(agentId);
+  return { ok: true, revoked_ids };
+}
+
 export function listConnectedCimdClients(): ConnectedCimdClient[] {
   return Array.from(getStore().connectedCimdClients.values());
 }
@@ -2167,6 +2205,13 @@ export function updateVaultConfig(input: VaultUpdateInput): SystemStateSnapshot 
         s.serviceTokens.set(service.toLowerCase(), trimmed);
       }
     }
+  }
+  // Forgets the stored key. A key that comes from the server environment is not ours to drop,
+  // so such a service still reports as connected afterwards.
+  for (const service of input.remove_service_tokens ?? []) {
+    const id = service.toLowerCase();
+    if (id === "github") s.vault.github_token = "";
+    else s.serviceTokens.delete(id);
   }
   if (input.update_ceiling) {
     const agent = s.agents.get(input.update_ceiling.agent_id);

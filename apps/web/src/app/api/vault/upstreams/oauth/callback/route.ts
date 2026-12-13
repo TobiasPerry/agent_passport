@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const back = (outcome: string, detail: string) => {
-    const to = new URL("/", url.origin);
+    const to = new URL("/vault", url.origin);
     to.searchParams.set("vault", outcome);
     to.searchParams.set("detail", detail);
     return NextResponse.redirect(to);

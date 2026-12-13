@@ -12,6 +12,7 @@ import {
   Lock,
   ShieldCheck,
   SlidersHorizontal,
+  Trash2,
   Triangle,
 } from "lucide-react";
 import type {
@@ -408,6 +409,7 @@ export function VaultView({
 }: VaultViewProps) {
   // Which key row has its inline form open. Only one at a time.
   const [editing, setEditing] = useState<VaultServiceId | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<VaultServiceId | null>(null);
   const [tokenInput, setTokenInput] = useState("");
   const [githubRepoInput, setGithubRepoInput] = useState(vault.github_default_repo);
   const [repoDirty, setRepoDirty] = useState(false);
@@ -430,13 +432,23 @@ export function VaultView({
     id === "github"
       ? Boolean(services.github ?? vault.github_connected)
       : Boolean(services[id]);
-  const connectedCount = VAULT_SERVICES.filter((s) => isConnected(s.id)).length;
+  // The vault holds any key of any service. These four are presets: services with ready-made
+  // tools. One is listed once it holds a key (or while it is being given one); the rest are on offer.
+  const shownPresets = VAULT_SERVICES.filter((s) => isConnected(s.id) || editing === s.id);
+  const offeredPresets = VAULT_SERVICES.filter((s) => !isConnected(s.id) && editing !== s.id);
+  const keyCount = VAULT_SERVICES.filter((s) => isConnected(s.id)).length + upstreams.length;
 
   const openForm = (id: VaultServiceId) => {
     setEditing(id);
     setTokenInput("");
     setRepoDirty(false);
     setGithubRepoInput(vault.github_default_repo);
+  };
+
+  const removePreset = async (id: VaultServiceId) => {
+    await onUpdateVault({ remove_service_tokens: [id] });
+    setConfirmRemove(null);
+    if (editing === id) closeForm();
   };
 
   const closeForm = () => {
@@ -530,11 +542,10 @@ export function VaultView({
 
         <div className="flex flex-col justify-between rounded-[14px] border border-line bg-canvas p-7">
           <div className="text-[44px] font-semibold leading-none tracking-[-0.035em] tabular-nums text-ink">
-            {connectedCount}
-            <span className="text-faint">/{VAULT_SERVICES.length}</span>
+            {keyCount}
           </div>
           <div className="mt-8">
-            <div className="text-[14px] font-medium text-ink">Keys connected</div>
+            <div className="text-[14px] font-medium text-ink">{keyCount === 1 ? "Key" : "Keys"} in your vault</div>
             <p className="mt-1 text-[13px] leading-[1.5] text-muted">
               Agents only ever receive visas backed by these keys.
             </p>
@@ -542,180 +553,192 @@ export function VaultView({
         </div>
       </div>
 
-      {/* Keys */}
-      <div>
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-ink">Keys</h2>
-          <span className="text-[13px] tabular-nums text-muted">
-            {VAULT_SERVICES.length} services · {connectedCount} connected
-          </span>
-        </div>
-
-        <ul className="mt-3 divide-y divide-line overflow-hidden rounded-[14px] border border-line bg-canvas">
-          {VAULT_SERVICES.map((svc) => {
-            const connected = isConnected(svc.id);
-            const open = editing === svc.id;
-            const Icon = svc.icon;
-            const maskedKey = connected
-              ? svc.id === "github"
-                ? vault.github_token_masked || "••••••••"
-                : "••••••••"
-              : "—";
-            const detail =
-              svc.id === "github" && vault.github_default_repo
-                ? connected
-                  ? `Default repo ${vault.github_default_repo}`
-                  : `Not connected yet · default repo ${vault.github_default_repo}`
-                : connected
-                  ? "Agents reach it only through border control"
-                  : vault.mock_mode
-                    ? "Not connected yet · simulated in demo mode"
-                    : "Not connected yet";
-
-            return (
-              <li key={svc.id}>
-                <div className="grid grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 px-5 py-4 xl:grid-cols-[40px_168px_minmax(0,1fr)_104px_92px]">
-                  {/* Logo */}
-                  <div className="order-1 flex h-10 w-10 items-center justify-center rounded-[10px] border border-line bg-surface xl:order-none">
-                    <Icon className="h-[18px] w-[18px] text-ink" aria-hidden />
-                  </div>
-
-                  {/* Name + masked key */}
-                  <div className="order-2 min-w-0 xl:order-none">
-                    <div className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">
-                      {svc.name}
-                    </div>
-                    <div className="truncate font-mono text-[12px] text-muted">{maskedKey}</div>
-                  </div>
-
-                  {/* Visas */}
-                  <div className="order-4 col-span-3 min-w-0 xl:order-none xl:col-span-1">
-                    <div className="text-[14px] leading-[1.45] text-ink">
-                      <span className="text-muted">Visas:</span> {svc.visas}
-                    </div>
-                    <div className="mt-0.5 truncate text-[12.5px] text-muted">{detail}</div>
-                  </div>
-
-                  {/* Status */}
-                  <div
-                    className={`order-3 inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-medium xl:order-none ${
-                      connected ? "text-ink" : "text-ask-ink"
-                    }`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${connected ? "bg-ink" : "bg-ask"}`}
-                      aria-hidden
-                    />
-                    {connected ? "Connected" : "No key"}
-                  </div>
-
-                  {/* Action */}
-                  <div className="order-5 col-span-3 xl:order-none xl:col-span-1 xl:justify-self-end">
-                    <button
-                      type="button"
-                      onClick={() => (open ? closeForm() : openForm(svc.id))}
-                      aria-expanded={open}
-                      aria-controls={`vault-key-form-${svc.id}`}
-                      className={`inline-flex h-9 min-w-[84px] items-center justify-center rounded-[10px] px-3.5 text-[13px] font-medium transition-colors ${
-                        connected
-                          ? "border border-line bg-canvas text-ink hover:bg-surface"
-                          : "bg-ink text-on-ink hover:bg-ink-2"
-                      }`}
-                    >
-                      {connected ? "Rotate" : "Add key"}
-                    </button>
-                  </div>
-                </div>
-
-                {open && (
-                  <form
-                    id={`vault-key-form-${svc.id}`}
-                    onSubmit={handleSave}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") closeForm();
-                    }}
-                    className="border-t border-line bg-surface px-5 py-4 md:pl-[76px]"
-                  >
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <label className={`block ${svc.id === "github" ? "" : "sm:col-span-2"}`}>
-                          <span className="mb-1.5 block text-[12.5px] font-medium text-ink">
-                            {connected ? `New ${svc.name} key` : `${svc.name} key`}
+      {/* Keys: whatever was added by hand, plus the presets that hold a key (or are being given one) */}
+      <ConnectedSystems
+        upstreams={upstreams}
+        onUpstreamsChange={(next) => {
+          onUpstreamsChange?.(next);
+          void onRefreshState?.();
+        }}
+        leading={
+          shownPresets.length > 0
+            ? shownPresets.map((svc) => {
+                const connected = isConnected(svc.id);
+                const open = editing === svc.id;
+                const Icon = svc.icon;
+                const maskedKey = svc.id === "github" ? vault.github_token_masked || "••••••••" : "••••••••";
+                return (
+                  <li key={svc.id} className="border-b border-line last:border-b-0">
+                    <div className="flex flex-wrap items-center gap-3.5 px-6 py-4">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface">
+                        <Icon className="h-[18px] w-[18px] text-ink" aria-hidden />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-[14.5px] font-semibold text-ink">{svc.name}</span>
+                          <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-muted">
+                            Preset
                           </span>
-                          <input
-                            type="password"
-                            autoFocus
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={tokenInput}
-                            onChange={(e) => setTokenInput(e.target.value)}
-                            placeholder={svc.placeholder}
-                            className={inputClass}
-                          />
-                        </label>
-                        {svc.id === "github" && (
-                          <label className="block">
-                            <span className="mb-1.5 block text-[12.5px] font-medium text-ink">
-                              Default repository
-                            </span>
-                            <input
-                              type="text"
-                              autoComplete="off"
-                              spellCheck={false}
-                              value={githubRepoInput}
-                              onChange={(e) => {
-                                setRepoDirty(true);
-                                setGithubRepoInput(e.target.value);
-                              }}
-                              placeholder="owner/repo"
-                              className={inputClass}
-                            />
-                          </label>
-                        )}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12.5px] text-muted">
+                          {connected ? (
+                            <>
+                              <span className="font-mono text-[12px]">{maskedKey}</span>
+                              <span className="text-faint">·</span>
+                              <span>Key in vault</span>
+                              {svc.id === "github" && vault.github_default_repo && (
+                                <>
+                                  <span className="text-faint">·</span>
+                                  <span>Default repo {vault.github_default_repo}</span>
+                                </>
+                              )}
+                            </>
+                          ) : (
+                            <span>No key yet</span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-[12.5px] leading-[1.45] text-muted">Visas: {svc.visas}</div>
                       </div>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="submit"
-                          disabled={!canSave}
-                          className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-ink px-4 text-[13px] font-medium text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-40"
-                        >
-                          {updatingVault && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                          <span>Save</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={closeForm}
-                          className="inline-flex h-10 items-center justify-center rounded-[10px] px-3.5 text-[13px] font-medium text-muted transition-colors hover:bg-canvas hover:text-ink"
-                        >
-                          Cancel
-                        </button>
-                      </div>
+                      {connected &&
+                        (confirmRemove === svc.id ? (
+                          <div className="flex items-center gap-2">
+                            <span className="text-[12.5px] text-muted">Remove and forget its key?</span>
+                            <button
+                              type="button"
+                              disabled={updatingVault}
+                              onClick={() => void removePreset(svc.id)}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-block-line bg-block-soft px-2.5 text-[12.5px] font-medium text-block disabled:opacity-60"
+                            >
+                              {updatingVault && <Loader2 className="h-3 w-3 animate-spin" />}
+                              Remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemove(null)}
+                              className="h-8 rounded-[8px] px-2 text-[12.5px] text-muted hover:text-ink"
+                            >
+                              Keep
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => (open ? closeForm() : openForm(svc.id))}
+                              aria-expanded={open}
+                              aria-controls={`vault-key-form-${svc.id}`}
+                              className="inline-flex h-8 items-center rounded-[8px] border border-line px-2.5 text-[12.5px] font-medium text-ink hover:bg-surface"
+                            >
+                              Rotate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemove(svc.id)}
+                              aria-label={`Remove ${svc.name}`}
+                              className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-line text-muted hover:border-block-line hover:bg-block-soft hover:text-block"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
                     </div>
-                    <p className="mt-2.5 text-[12px] text-muted">
-                      The key is stored server-side and never shown again.
-                      {connected ? " Saving replaces the current key." : ""}
-                    </p>
-                  </form>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      </div>
 
-      {/* More systems: downstream MCP servers behind the vault */}
-      <div>
-        <div>
-          <ConnectedSystems
-            upstreams={upstreams}
-            onUpstreamsChange={(next) => {
-              onUpstreamsChange?.(next);
-              void onRefreshState?.();
-            }}
-          />
-        </div>
-      </div>
+                    {open && (
+                      <form
+                        id={`vault-key-form-${svc.id}`}
+                        onSubmit={handleSave}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") closeForm();
+                        }}
+                        className="border-t border-line bg-surface px-6 py-4 md:pl-[78px]"
+                      >
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <label className={`block ${svc.id === "github" ? "" : "sm:col-span-2"}`}>
+                              <span className="mb-1.5 block text-[12.5px] font-medium text-ink">
+                                {connected ? `New ${svc.name} key` : `${svc.name} key`}
+                              </span>
+                              <input
+                                type="password"
+                                autoFocus
+                                autoComplete="off"
+                                spellCheck={false}
+                                value={tokenInput}
+                                onChange={(e) => setTokenInput(e.target.value)}
+                                placeholder={svc.placeholder}
+                                className={inputClass}
+                              />
+                            </label>
+                            {svc.id === "github" && (
+                              <label className="block">
+                                <span className="mb-1.5 block text-[12.5px] font-medium text-ink">Default repository</span>
+                                <input
+                                  type="text"
+                                  autoComplete="off"
+                                  spellCheck={false}
+                                  value={githubRepoInput}
+                                  onChange={(e) => {
+                                    setRepoDirty(true);
+                                    setGithubRepoInput(e.target.value);
+                                  }}
+                                  placeholder="owner/repo"
+                                  className={inputClass}
+                                />
+                              </label>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="submit"
+                              disabled={!canSave}
+                              className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-ink px-4 text-[13px] font-medium text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-40"
+                            >
+                              {updatingVault && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                              <span>Save</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={closeForm}
+                              className="inline-flex h-10 items-center justify-center rounded-[10px] px-3.5 text-[13px] font-medium text-muted transition-colors hover:bg-canvas hover:text-ink"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                        <p className="mt-2.5 text-[12px] text-muted">
+                          The key is stored server-side and never shown again.
+                          {connected ? " Saving replaces the current key." : ""}
+                        </p>
+                      </form>
+                    )}
+                  </li>
+                );
+              })
+            : undefined
+        }
+        footer={
+          offeredPresets.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2 border-t border-line bg-surface px-6 py-3.5">
+              <span className="mr-1 text-[12.5px] text-muted">Presets with ready-made tools:</span>
+              {offeredPresets.map((svc) => {
+                const Icon = svc.icon;
+                return (
+                  <button
+                    key={svc.id}
+                    type="button"
+                    onClick={() => openForm(svc.id)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-line bg-canvas px-2.5 text-[12.5px] font-medium text-ink hover:border-line-strong"
+                  >
+                    <Icon className="h-3.5 w-3.5 text-muted" aria-hidden />
+                    {svc.name}
+                  </button>
+                );
+              })}
+            </div>
+          ) : undefined
+        }
+      />
 
       {/* Safe Demo Mode Switch */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-line pt-6">

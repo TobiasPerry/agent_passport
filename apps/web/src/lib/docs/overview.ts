@@ -18,25 +18,17 @@ export const OVERVIEW_PAGE: DocPage = {
         label: "Request & execute",
         filename: "scripts/agent.ts",
         lang: "ts",
-        code: `import { createPassportAuthority } from "@agent-passport/sdk";
-
-const authority = createPassportAuthority({
-  url: "http://localhost:3000",
-  agentId: "muse",
-  privkey: process.env.MUSE_PRIVKEY,
-});
-
-// Mint a task-scoped Ed25519 passport
-const { passport } = await authority.requestPassport({
+        code: `// Mint a task-scoped Ed25519 passport
+const { passport } = await auth.requestPassport({
   task: "Triage bug reports on acme/app",
 });
 
-// Vault injects real credentials server-side
-await authority.execute(passport, {
+// Vault injects real tokens server-side
+await auth.execute(passport, {
   provider: "github",
   action: "github:create_issue",
   resource: "acme/app",
-  params: { title: "Fix timeout in worker" },
+  params: { title: "Fix worker timeout" },
 });`,
       },
       {
@@ -44,15 +36,16 @@ await authority.execute(passport, {
         label: "Sub-delegate",
         filename: "scripts/delegate.ts",
         lang: "ts",
-        code: `// Narrow parent passport into a child sub-passport
-const { passport: child } = await authority.delegate(parent, {
-  subAgentId: "github-worker-b",
-  task: "Create one bug report issue on acme/app",
-  ttlSeconds: 300,
-});
-
-// Child gets github:create_issue only ($0 spend).
-// Revoking the parent instantly kills the child too.`,
+        code: `// Narrow parent passport into a child pass
+const { passport: child } = await auth.delegate(
+  parent,
+  {
+    subAgentId: "github-worker-b",
+    task: "File one bug issue on acme/app",
+    ttlSeconds: 300,
+  }
+);
+// Child gets github:create_issue only ($0 spend)`,
       },
       {
         id: "vercel-ai",
@@ -60,15 +53,16 @@ const { passport: child } = await authority.delegate(parent, {
         filename: "scripts/ai-agent.ts",
         lang: "ts",
         code: `import { generateText } from "ai";
-import { createPassportTools } from "@agent-passport/sdk/vercel-ai";
+import {
+  createPassportTools,
+} from "@agent-passport/sdk/vercel-ai";
 
-// One tool per action the passport allows—zero raw keys
-const tools = createPassportTools(authority, passport);
+const tools = createPassportTools(auth, passport);
 
 await generateText({
   model,
   tools,
-  prompt: "File a bug report for the flaky CI test.",
+  prompt: "File a bug report for flaky CI.",
 });`,
       },
     ],
@@ -369,7 +363,7 @@ const { trace, execution } = await authority.execute(worker, {
           type: "paragraph",
           segments: [
             "Mission Control runs alongside the headless API in the same Next.js app. Open ",
-            { link: "Mission Control", href: "/" },
+            { link: "Mission Control", href: "/passports" },
             " to inspect active passport booklets, approve pending spending checkpoints, connect external MCP/OAuth agents, manage sealed Vault connectors, and inspect the hash-chained Travel Log.",
           ],
         },
@@ -587,6 +581,6 @@ curl -s http://localhost:3000/.well-known/oauth-protected-resource | jq`,
       ],
     },
   ],
-  prev: { label: "Mission Control", href: "/" },
+  prev: { label: "Mission Control", href: "/passports" },
   next: { label: "Concepts", href: "/docs/concepts" },
 };

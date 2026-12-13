@@ -49,7 +49,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
         </button>
       </form>
       {person && (
-        <a href="/" className="text-[14px] text-muted underline underline-offset-2">
+        <a href="/passports" className="text-[14px] text-muted underline underline-offset-2">
           Back to Mission Control
         </a>
       )}

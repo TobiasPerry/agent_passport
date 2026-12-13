@@ -47,6 +47,10 @@ interface ToolRow {
 interface ConnectedSystemsProps {
   upstreams: UpstreamMcpServerSummary[];
   onUpstreamsChange: (upstreams: UpstreamMcpServerSummary[]) => void;
+  /** Rows (`<li>`) listed before the ones added here: the presets that already hold a key. */
+  leading?: React.ReactNode;
+  /** Shown under the list: the presets still on offer. */
+  footer?: React.ReactNode;
 }
 
 interface UpstreamsResponse {
@@ -63,6 +67,12 @@ type How = "key" | "oauth" | "api";
 
 const HOW_OPTIONS: { id: How; label: string; detail: string }[] = [
   {
+    id: "api",
+    label: "API key",
+    detail:
+      "The key of any service with an HTTP API. Agents get one tool that calls it, and the vault adds the key to each call a passport allows.",
+  },
+  {
     id: "key",
     label: "MCP server + key",
     detail: "An MCP server that takes an API key or access token.",
@@ -73,16 +83,11 @@ const HOW_OPTIONS: { id: How; label: string; detail: string }[] = [
     detail:
       "An MCP server you sign in to (OAuth), like Linear or Notion. You approve it once in your browser and the vault keeps the tokens.",
   },
-  {
-    id: "api",
-    label: "Any API key",
-    detail:
-      "Any HTTP API. Agents get one tool that calls it, and the vault adds the key to each call a passport allows.",
-  },
 ];
 
+// A new entry starts as a plain API key: the commonest case, and it works for any service.
 const howOf = (u: UpstreamMcpServerSummary | null): How =>
-  u?.kind === "http" ? "api" : u?.auth === "oauth" ? "oauth" : "key";
+  !u || u.kind === "http" ? "api" : u.auth === "oauth" ? "oauth" : "key";
 
 function accessLabel(u: UpstreamMcpServerSummary): string {
   if (u.auth === "oauth") return u.oauth_connected ? "Signed in" : "Not signed in";
@@ -212,7 +217,7 @@ function formatSynced(ts?: number): string {
   return `Checked ${new Date(ts).toLocaleDateString()}`;
 }
 
-export function ConnectedSystems({ upstreams, onUpstreamsChange }: ConnectedSystemsProps) {
+export function ConnectedSystems({ upstreams, onUpstreamsChange, leading, footer }: ConnectedSystemsProps) {
   const [dialog, setDialog] = useState<{ mode: "add" } | { mode: "edit"; id: string } | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -247,7 +252,7 @@ export function ConnectedSystems({ upstreams, onUpstreamsChange }: ConnectedSyst
       const data = await callUpstreamsApi(`/api/vault/upstreams/${encodeURIComponent(id)}`, { method: "POST" });
       if (data.upstreams) onUpstreamsChange(data.upstreams);
     } catch (err) {
-      setRowError({ id, text: err instanceof Error ? err.message : "Could not reach the system" });
+      setRowError({ id, text: err instanceof Error ? err.message : "Could not reach it" });
     } finally {
       setBusyId(null);
     }
@@ -289,13 +294,13 @@ export function ConnectedSystems({ upstreams, onUpstreamsChange }: ConnectedSyst
   };
 
   return (
-    <div className="rounded-[14px] border border-line bg-canvas">
-      <div className="flex flex-wrap items-start justify-between gap-4 px-6 pb-4 pt-5">
+    <div>
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-ink">Connected systems</h2>
-          <p className="mt-0.5 max-w-[520px] text-[13px] leading-[1.5] text-muted">
-            Anything else you use: an MCP server, with a key or a sign-in, or any API with a key. Agents reach
-            them only through a passport, and never see the key.
+          <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-ink">Keys</h2>
+          <p className="mt-1 max-w-[560px] text-[13px] leading-[1.5] text-muted">
+            The key of any service you use, or its MCP server with a key or a sign-in. Agents reach them only
+            through a passport, and never see the key.
           </p>
         </div>
         <button
@@ -304,22 +309,24 @@ export function ConnectedSystems({ upstreams, onUpstreamsChange }: ConnectedSyst
           className="inline-flex h-9 items-center gap-1.5 rounded-[9px] bg-ink px-3.5 text-[13px] font-medium text-on-ink hover:bg-ink-2"
         >
           <Plus className="h-3.5 w-3.5" />
-          Add system
+          Add key
         </button>
       </div>
 
-      {sorted.length === 0 ? (
-        <div className="mx-6 mb-6 flex items-center gap-3.5 rounded-[12px] border border-dashed border-line-strong bg-surface px-4 py-4">
+      <div className="mt-4 overflow-hidden rounded-[14px] border border-line bg-canvas">
+      {sorted.length === 0 && !leading ? (
+        <div className="m-5 flex items-center gap-3.5 rounded-[12px] border border-dashed border-line-strong bg-surface px-4 py-4">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] border border-line bg-canvas">
             <Plug className="h-4 w-4 text-muted" />
           </span>
           <p className="text-[13px] leading-[1.5] text-muted">
-            Nothing here yet. Add an MCP server or the key of any API you use, and you choose what agents may
-            do with it.
+            Your vault is empty. Add the key of any service you use, and you choose what agents may do with it.
           </p>
         </div>
       ) : (
-        <ul className="border-t border-line">
+        <ul>
+          {leading}
+
           {sorted.map((u) => {
             const busy = busyId === u.upstream_id;
             return (
@@ -455,6 +462,8 @@ export function ConnectedSystems({ upstreams, onUpstreamsChange }: ConnectedSyst
           })}
         </ul>
       )}
+      {footer}
+      </div>
 
       {dialog && (
         <SystemDialog
@@ -473,12 +482,12 @@ const TOOL_MODES: { id: ToolMode; label: string; detail: string }[] = [
   {
     id: "except",
     label: "All tools except the ones I block",
-    detail: "Tools this system adds later are allowed too.",
+    detail: "Tools it adds later are allowed too.",
   },
   {
     id: "only",
     label: "Only the tools I pick",
-    detail: "Tools this system adds later stay off.",
+    detail: "Tools it adds later stay off.",
   },
 ];
 
@@ -613,7 +622,7 @@ function SystemDialog({
       }
       setDiscoveryError(null);
     } catch (err) {
-      setDiscoveryError(err instanceof Error ? err.message : "Could not reach the system");
+      setDiscoveryError(err instanceof Error ? err.message : "Could not reach it");
     } finally {
       setWorking(false);
     }
@@ -682,12 +691,12 @@ function SystemDialog({
         <div className="flex items-start justify-between gap-4 px-6 pb-4 pt-5">
           <div>
             <h2 id="system-dialog-title" className="text-[18px] font-semibold tracking-[-0.02em]">
-              {isEdit ? `Edit ${existing.display_name}` : step === "details" ? "Add a system" : `Tools in ${name}`}
+              {isEdit ? `Edit ${existing.display_name}` : step === "details" ? "Add a key" : `Tools in ${name}`}
             </h2>
             <p className="mt-1 text-[13px] text-muted">
               {step === "details"
                 ? "The key or sign-in goes straight into your vault. Agents never see it."
-                : "Choose what agents may do here. A passport still has to grant this system before any agent can use it."}
+                : "Choose what agents may do here. A passport still has to grant it before any agent can use it."}
             </p>
           </div>
           <button type="button" onClick={cancel} aria-label="Close" className="text-muted hover:text-ink">
@@ -764,7 +773,7 @@ function SystemDialog({
               <p className="rounded-[10px] bg-surface px-3.5 py-3 text-[12.5px] leading-[1.5] text-muted">
                 {isEdit && existing.oauth_connected
                   ? "Signed in. The vault holds the tokens and renews them."
-                  : "Next you sign in on the system's own page and approve Agent Passport. Then you come back here."}
+                  : "Next you sign in on the service's own page and approve Agent Passport. Then you come back here."}
               </p>
             )}
             {how !== "oauth" && (
@@ -831,7 +840,7 @@ function SystemDialog({
                       className={`${inputClass} font-mono text-[12.5px]`}
                     />
                     <span className="mt-1.5 block font-normal leading-[1.5] text-muted">
-                      The key is sent under this name. Most systems use Authorization.
+                      The key is sent under this name. Most services use Authorization.
                       {isEdit && existing.has_auth_header ? " If you change it, paste the key again." : ""}
                     </span>
                   </label>
@@ -894,13 +903,13 @@ function SystemDialog({
             <div className="min-h-0 flex-1 overflow-y-auto px-6">
               {registered && !registered.enabled && (
                 <p className="mb-3 rounded-[10px] bg-surface px-3.5 py-3 text-[13px] text-muted">
-                  This system is off. Agents can&apos;t reach it until you turn it back on.
+                  This key is off. Agents can&apos;t reach it until you turn it back on.
                 </p>
               )}
 
               {discoveryError && (
                 <div className="mb-3 rounded-[10px] bg-ask-soft px-3.5 py-3 text-[12.5px] leading-[1.5] text-ask-ink">
-                  <div className="font-semibold">Couldn&apos;t list this system&apos;s tools</div>
+                  <div className="font-semibold">Couldn&apos;t list its tools</div>
                   <div className="mt-0.5 break-words">{discoveryError}</div>
                   <div className="mt-2 flex gap-2">
                     <button
@@ -924,7 +933,7 @@ function SystemDialog({
 
               {tools.length === 0 && !discoveryError && (
                 <p className="mb-3 rounded-[10px] bg-surface px-3.5 py-3 text-[13px] text-muted">
-                  This system didn&apos;t list any tools.
+                  This server didn&apos;t list any tools.
                 </p>
               )}
 
@@ -1001,7 +1010,7 @@ function SystemDialog({
                     ))}
                   </ul>
                   <p className="py-3 text-[12px] leading-[1.5] text-faint">
-                    &ldquo;Ask me&rdquo; for single tools isn&apos;t available yet: calls to connected systems are allowed
+                    &ldquo;Ask me&rdquo; for single tools isn&apos;t available yet: calls through these keys are allowed
                     or blocked here, and your passport limits still apply.
                   </p>
                 </>
@@ -1062,7 +1071,7 @@ function PolicySwitch({
             role="radio"
             aria-checked={on}
             disabled={unavailable}
-            title={unavailable ? "Not available for connected systems yet" : undefined}
+            title={unavailable ? "Not available for these keys yet" : undefined}
             onClick={() => onChange(o.id)}
             className={`rounded-[7px] px-2.5 py-1 text-[12px] font-semibold transition-colors disabled:cursor-not-allowed disabled:text-faint/70 ${
               on

@@ -169,6 +169,7 @@ const consentUrl = buildCimdAuthorizeUrl({
   pkce,
   scope: "github:read_repo github:create_issue",
 });`,
+                },
               },
               {
                 lead: [

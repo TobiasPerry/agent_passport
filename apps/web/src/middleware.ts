@@ -11,10 +11,12 @@ const COOKIE = "passport_key"; // same name as COOKIE in lib/session.ts
 const LOGIN_REQUIRED = Boolean(process.env.HUMAN_KEYS?.trim()) || process.env.NODE_ENV === "production";
 
 export function middleware(request: NextRequest) {
-  if (!LOGIN_REQUIRED || request.cookies.get(COOKIE)?.value) return NextResponse.next();
   const { pathname, search } = request.nextUrl;
+  if (pathname === "/" || !LOGIN_REQUIRED || request.cookies.get(COOKIE)?.value) {
+    return NextResponse.next();
+  }
   const login = new URL("/login", request.url);
-  if (pathname !== "/") login.searchParams.set("next", pathname + search);
+  login.searchParams.set("next", pathname + search);
   return NextResponse.redirect(login);
 }
 

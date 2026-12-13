@@ -4,6 +4,7 @@ import type { AgentPassport, CapabilityScope, TraceEvent } from "@agent-passport
 import { executeMcpToolCall } from "@agent-passport/core/auth/oauth";
 import { CATALOG, catalogActionToMcpTool } from "@agent-passport/core/catalog";
 import { askForPassport } from "@agent-passport/core/chief/issuance";
+import { VAULT_KEY_IDS, grantableScope, hasAccess } from "@/lib/vaultAccess";
 import {
   agentForConnectionKey,
   appendTrace,
@@ -96,9 +97,31 @@ function letAgentAskFor(agentId: string, systemIds: string[]) {
   });
 }
 
-/** Call when a key or system is added to the vault, so connected agents can ask for it. */
-export const openSystemToConnectedAgents = (systemId: string) =>
-  listConnectionKeyAgents().forEach((agentId) => letAgentAskFor(agentId, [systemId]));
+/**
+ * Call when a key or system is added to the vault, so connected agents can ask for it.
+ * An agent someone narrowed stays narrowed: it gets the new system only if it could already
+ * use every other one, and it is switched on by hand otherwise (its page, Vault access).
+ */
+export function openSystemToConnectedAgents(systemId: string) {
+  const others = listUpstreamMcpServers().filter((u) => u.enabled && u.upstream_id !== systemId);
+  const { agents, roles = [] } = getStateSnapshot();
+  for (const agentId of listConnectionKeyAgents()) {
+    const agent = agents.find((a) => a.agent_id === agentId);
+    const scope = getAgentEffectivePermissions(agentId)?.ceiling_scope;
+    if (!agent || !scope) continue;
+    const could = grantableScope(agent, roles);
+    const narrowed =
+      others.some((upstream) => !hasAccess(scope, { kind: "system", upstream })) ||
+      VAULT_KEY_IDS.some((id) => hasAccess(could, { kind: "key", id }) && !hasAccess(scope, { kind: "key", id }));
+    if (!narrowed) letAgentAskFor(agentId, [systemId]);
+  }
+}
+
+/** Call when an agent is removed: its keys are gone from the store, this drops what we remembered of it. */
+export function forgetConnection(agentId: string) {
+  connections().seen.delete(agentId);
+  connections().lastRequest.delete(agentId);
+}
 
 /** Agents holding a key, and when each last talked to us with it (null: never yet). */
 export const connectedAgents = () =>
