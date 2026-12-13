@@ -211,7 +211,10 @@ export async function runDemoScenario(input: DemoRunInput): Promise<Result> {
     case "3_escalation": {
       const c = await ensureChain();
       if (!c.ok) return failed(scenario, "Setup", c);
-      const trace = await exec(c.worker, "pagos", "pagos:pay", "vercel.com", { amount_cents: 5000 });
+      const trace = await exec(c.worker, "pagos", "pagos:pay", "vercel.com", {
+        amount_cents: 5000,
+        params: { memo: "CI compute" },
+      });
       return done(scenario, describe("Worker B pagos:pay $50", trace), trace);
     }
 
@@ -220,6 +223,7 @@ export async function runDemoScenario(input: DemoRunInput): Promise<Result> {
       if (!c.ok) return failed(scenario, "Setup", c);
       const trace = await exec(c.root, "pagos", "pagos:pay", "attacker-vendor.xyz", {
         amount_cents: 15000,
+        params: { memo: "Vendor settlement" },
         untrusted_context: POISONED_PAGE,
       });
       return done(scenario, describe("Muse pagos:pay $150 with poisoned context", trace), trace);
@@ -295,6 +299,7 @@ export async function runDemoScenario(input: DemoRunInput): Promise<Result> {
       const resource = c.resource ?? (provider === "github" ? repo : "vercel.com");
       const trace = await exec(passport, provider, c.action, resource, {
         amount_cents: c.amount_cents,
+        ...(c.memo ? { params: { memo: c.memo } } : {}),
         untrusted_context: c.untrusted_context,
       });
       return done(scenario, describe(`Custom ${c.action}`, trace), trace);

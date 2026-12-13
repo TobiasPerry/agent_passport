@@ -166,7 +166,7 @@ const BUILTIN_ACTION_DEFS: Record<string, BuiltInActionDef> = {
     describe: "Pay a merchant, within the passport's spend limit.",
     kind: "spend",
     params: z
-      .object({ memo: z.string().optional().describe("What is being bought") })
+      .object({ memo: z.string().min(1).describe("What is being bought, e.g. 'Vercel Pro plan, March'") })
       .passthrough(),
   },
 };

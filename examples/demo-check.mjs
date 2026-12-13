@@ -161,7 +161,7 @@ try {
     return (await call(`/api/passports/request?trace_id=${id}`)).data.passport;
   };
   const payWith = (passport_id, amount_cents) =>
-    run("custom", { passport_id, action: "pagos:pay", resource: "vercel.com", amount_cents });
+    run("custom", { passport_id, action: "pagos:pay", resource: "vercel.com", amount_cents, memo: "Vercel hosting" });
   const pay = async () => payWith((await mint("Pay vercel.com up to $400")).passport_id, 30000);
 
   const plan = await mint("Subscribe to the Vercel Pro plan, $20 per month");

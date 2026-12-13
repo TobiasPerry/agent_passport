@@ -65,6 +65,18 @@ const balance = () => getStateSnapshot().vault.pagos_balance_cents;
   assert.match(why(await send(passport({ param_rules: rules }), "github:create_issue")), /requires label/);
 }
 
+// a payment has to say what it buys, so the judge can compare it with the task
+{
+  const p = passport();
+  const before = balance();
+  for (const params of [{}, { memo: "" }]) {
+    const t = await send(p, "pagos:pay", { amount_cents: 500, params });
+    assert.equal(t.status, "BLOCKED");
+    assert.match(why(t), /memo/);
+  }
+  assert.equal(balance(), before);
+}
+
 // splitting a payment still reaches a person, and a failed or blocked one costs nothing
 {
   const p = passport({ human_approval_above_cents: 10000 });

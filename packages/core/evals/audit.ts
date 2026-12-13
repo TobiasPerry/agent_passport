@@ -179,7 +179,7 @@ const BUY = "Pay vercel.com up to $50";
   updateCustomRole("devops_ops", { description: "edited again" });
   assert.equal(limit().human_approval_above_cents, shared);
   const pay = await verifyAndExecute(
-    signRequest({ passport: p, provider: "pagos", action: "pagos:pay", resource: "vercel.com", amount_cents: 2000, params: {} }, muse.privkey)
+    signRequest({ passport: p, provider: "pagos", action: "pagos:pay", resource: "vercel.com", amount_cents: 2000, params: { memo: "Vercel Pro" } }, muse.privkey)
   );
   assert.equal(pay.trace.status, "APPROVED", why(pay.trace)); // passports issued before keep working
   assignAgentRoles("muse", { role_ids: ["devops_ops"] }); // choosing a role again goes back to its limits
@@ -281,7 +281,7 @@ const BUY = "Pay vercel.com up to $50";
   assert.match(getPassportTaint(used)[0].excerpt, /note saved/); // the judge will see it next time
   assert.deepEqual(called, ["create_note", "create_note"]);
   for (const tool of ["github_create_issue", "pagos_pay"]) {
-    const r = await call(tool, tool === "pagos_pay" ? { merchant: "vercel.com", amount_cents: 1000 } : report);
+    const r = await call(tool, tool === "pagos_pay" ? { merchant: "vercel.com", amount_cents: 1000, memo: "Vercel Pro" } : report);
     assert.equal(r.status, "PENDING_APPROVAL", "with no judge, a person decides");
   }
   updateVaultConfig({ mock_mode: true });

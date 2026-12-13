@@ -152,7 +152,7 @@ export const CATALOG: Record<string, ActionDef> = {
     describe: "Pay a merchant, within the passport's spend limit.",
     does: (r) => `Pay ${r}`,
     kind: "spend",
-    params: z.object({ memo: z.string().optional().describe("What is being bought") }).passthrough(),
+    params: z.object({ memo: text("What is being bought, e.g. 'Vercel Pro plan, March'") }).passthrough(),
   },
 };
 

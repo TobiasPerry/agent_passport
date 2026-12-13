@@ -584,6 +584,7 @@ export const DemoRunInputSchema = z.object({
       action: z.string().optional(),
       resource: z.string().optional(),
       amount_cents: z.number().int().min(0).optional(),
+      memo: z.string().optional(), // what a payment is for
       untrusted_context: z.string().optional(),
     })
     .optional(),
