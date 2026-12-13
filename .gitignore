@@ -11,6 +11,9 @@ next-env.d.ts
 dist/
 *.tsbuildinfo
 
+# Vercel
+.vercel
+
 # Env files (NEVER commit secrets or vault keys!)
 .env
 .env.local
@@ -22,3 +25,4 @@ dist/
 
 # Local authority state (holds vault keys)
 .agent-passport/
+.env*.local
