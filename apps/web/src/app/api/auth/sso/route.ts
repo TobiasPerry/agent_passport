@@ -9,6 +9,7 @@ import {
   safeRedirectPath,
   type SsoProvider,
 } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -97,7 +98,7 @@ async function discoverOidcAuthorizationEndpoint(issuer: string): Promise<string
   return doc.authorization_endpoint;
 }
 
-export async function GET(request: Request) {
+export const GET = withAuthority(async function GET(request: Request) {
   const url = new URL(request.url);
   const action = url.searchParams.get("action")?.trim().toLowerCase();
 
@@ -208,9 +209,9 @@ export async function GET(request: Request) {
     maxAge: 600,
   });
   return res;
-}
+});
 
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   const url = new URL(request.url);
   let action = url.searchParams.get("action")?.trim().toLowerCase();
   if (!action) {
@@ -232,4 +233,4 @@ export async function POST(request: Request) {
   });
   clearAuthCookies(res);
   return res;
-}
+});

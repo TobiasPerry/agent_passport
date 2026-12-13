@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { attachStorage, flushStorage } from "./store";
+import { attachStorage, flushStorage, refreshFromStorage } from "./store";
 
 // ============================================================================
 // Where an authority keeps its state. The whole contract is two functions, so
@@ -64,13 +64,18 @@ export function postgresStorage(
   }
   let ready: Promise<unknown> | undefined;
   const ensure = () =>
-    (ready ??= client.query(
-      `CREATE TABLE IF NOT EXISTS ${table} (
-         key text PRIMARY KEY,
-         value text NOT NULL,
-         updated_at timestamptz NOT NULL DEFAULT now()
-       )`
-    ));
+    (ready ??= client
+      .query(
+        `CREATE TABLE IF NOT EXISTS ${table} (
+           key text PRIMARY KEY,
+           value text NOT NULL,
+           updated_at timestamptz NOT NULL DEFAULT now()
+         )`
+      )
+      .catch((err: unknown) => {
+        ready = undefined; // a dropped connection must not fail every later call
+        throw err;
+      }));
   return {
     async get(key) {
       await ensure();
@@ -166,12 +171,17 @@ export interface AgentPassportOptions {
  */
 export async function createAgentPassport(
   options: AgentPassportOptions = {}
-): Promise<{ flush: () => Promise<void> }> {
+): Promise<{
+  /** Writes what changed. Await it before answering when the process may be frozen afterwards (serverless). */
+  flush: () => Promise<void>;
+  /** Reloads when another instance wrote to the same storage. Returns true when it did. */
+  refresh: () => Promise<boolean>;
+}> {
   const base = options.storage ?? memoryStorage();
   await attachStorage(
     options.encryptionKey
       ? encryptedStorage(base, options.encryptionKey)
       : base
   );
-  return { flush: flushStorage };
+  return { flush: flushStorage, refresh: refreshFromStorage };
 }

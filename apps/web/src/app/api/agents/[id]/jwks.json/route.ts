@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { exportAgentPublicJwk } from "@agent-passport/core/auth/cimd";
 import { getStoredAgent } from "@agent-passport/core/store";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -8,7 +9,7 @@ export const dynamic = "force-dynamic";
 /**
  * Serves the public Ed25519 JWK Set for a registered agent (used by CIMD private_key_jwt).
  */
-export async function GET(
+export const GET = withAuthority(async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -33,4 +34,4 @@ export async function GET(
       },
     }
   );
-}
+});

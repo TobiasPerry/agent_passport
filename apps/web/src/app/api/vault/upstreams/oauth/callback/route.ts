@@ -2,13 +2,14 @@ import { NextResponse } from "next/server";
 import { syncUpstreamMcpTools } from "@agent-passport/core/vault/mcp-upstream";
 import { finishUpstreamOAuth } from "@agent-passport/core/vault/upstream-oauth";
 import { logChange, requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 // The MCP server sends the person's browser here after they approve. The `state` ties the
 // answer to a sign-in this vault started; the tokens it earns never leave the server.
-export async function GET(request: Request) {
+export const GET = withAuthority(async function GET(request: Request) {
   const url = new URL(request.url);
   const back = (outcome: string, detail: string) => {
     const to = new URL("/vault", url.origin);
@@ -35,4 +36,4 @@ export async function GET(request: Request) {
   } catch (err) {
     return back("error", err instanceof Error ? err.message : "The sign-in failed.");
   }
-}
+});

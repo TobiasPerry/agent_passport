@@ -2,11 +2,12 @@ import { NextResponse } from "next/server";
 import { CreateAgentInputSchema } from "@agent-passport/contracts";
 import { getStateSnapshot, registerAgent } from "@agent-passport/core/store";
 import { logChange, requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+export const GET = withAuthority(async function GET(request: Request) {
   const person = requireHuman(request, "agent:read");
   if (person instanceof NextResponse) return person;
 
@@ -15,9 +16,9 @@ export async function GET(request: Request) {
     agents: state.agents,
     roles: state.roles ?? [],
   });
-}
+});
 
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   const person = requireHuman(request, "agent:manage");
   if (person instanceof NextResponse) return person;
 
@@ -55,4 +56,4 @@ export async function POST(request: Request) {
     },
     { status: 201 }
   );
-}
+});

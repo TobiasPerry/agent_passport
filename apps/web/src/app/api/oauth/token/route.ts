@@ -4,6 +4,7 @@ import {
   exchangeRefreshToken,
 } from "@agent-passport/core/auth/oauth";
 import { allowLocalhostCimd, getRequestOrigin } from "@/lib/origin";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,7 +34,7 @@ async function parseTokenBody(
 /**
  * OAuth 2.1 Token Endpoint (supports PKCE S256, RFC 8707 resource, and CIMD private_key_jwt).
  */
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   let params: Record<string, string>;
   try {
     params = await parseTokenBody(request);
@@ -122,4 +123,4 @@ export async function POST(request: Request) {
       }
     );
   }
-}
+});

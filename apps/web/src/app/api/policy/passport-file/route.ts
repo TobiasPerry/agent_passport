@@ -9,6 +9,7 @@ import {
 import { getStateSnapshot } from "@agent-passport/core/store";
 import { getRequestOrigin } from "@/lib/origin";
 import { logChange, requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,7 +24,7 @@ const ImportBodySchema = z.object({
 /**
  * Exports the current Authority configuration as a zero-secret `.passport` YAML manifest.
  */
-export async function GET(request: Request) {
+export const GET = withAuthority(async function GET(request: Request) {
   const origin = getRequestOrigin(request);
   const yaml = exportPassportManifestYaml(origin);
   return new NextResponse(yaml, {
@@ -34,14 +35,14 @@ export async function GET(request: Request) {
       "Cache-Control": "no-store",
     },
   });
-}
+});
 
 /**
  * Parses, security-diffs, and optionally imports a `.passport` manifest (YAML or JSON).
  * Rejects manifests containing raw secrets and requires `allow_high_risk: true` for
  * high-risk policy expansions (new spend caps, destructive actions, or new upstreams).
  */
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   const person = requireHuman(request, "role:manage", "agent:manage", "vault:manage");
   if (person instanceof NextResponse) return person;
 
@@ -133,4 +134,4 @@ export async function POST(request: Request) {
       err instanceof Error ? err.message : "Failed to apply .passport manifest";
     return NextResponse.json({ error: message }, { status: 400 });
   }
-}
+});

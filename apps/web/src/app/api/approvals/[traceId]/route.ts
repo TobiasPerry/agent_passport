@@ -12,6 +12,7 @@ import {
   getStateSnapshot,
 } from "@agent-passport/core/store";
 import { requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 // OWNED BY: DEV 2 (see DEV2_CHIEF_AGENTS.md)
 export const runtime = "nodejs";
@@ -54,7 +55,7 @@ function findResolvedFromTraces(traceId: string): ApprovalResolutionPayload | un
   return undefined;
 }
 
-export async function GET(
+export const GET = withAuthority(async function GET(
   request: Request,
   context: { params: Promise<{ traceId: string }> }
 ) {
@@ -102,9 +103,9 @@ export async function GET(
     status: "PENDING",
     trace_id: traceId,
   });
-}
+});
 
-export async function POST(
+export const POST = withAuthority(async function POST(
   request: Request,
   context: { params: Promise<{ traceId: string }> }
 ) {
@@ -126,4 +127,4 @@ export async function POST(
     execution: result.execution,
     state: getStateSnapshot(),
   });
-}
+});

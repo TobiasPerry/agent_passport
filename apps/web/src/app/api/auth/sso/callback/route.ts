@@ -13,6 +13,7 @@ import {
   verifySsoStateCookie,
   type SsoProvider,
 } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -359,7 +360,7 @@ function mapPrincipal(identity: ResolvedIdentity): {
   };
 }
 
-export async function GET(request: Request) {
+export const GET = withAuthority(async function GET(request: Request) {
   const url = new URL(request.url);
   const providerError = url.searchParams.get("error");
   if (providerError) {
@@ -441,4 +442,4 @@ export async function GET(request: Request) {
     maxAge: 0,
   });
   return res;
-}
+});

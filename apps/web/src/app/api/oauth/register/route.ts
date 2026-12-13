@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { registerDynamicOAuthClient } from "@agent-passport/core/auth/oauth";
 import { getRequestOrigin } from "@/lib/origin";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,7 +41,7 @@ export async function OPTIONS() {
  * RFC 7591 Dynamic Client Registration (DCR) endpoint — fallback for MCP clients
  * (such as Cursor, Claude Desktop, or custom clients) that do not host a CIMD URL.
  */
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   let body: unknown;
   try {
     body = await request.json();
@@ -99,4 +100,4 @@ export async function POST(request: Request) {
       { status: 400, headers: CORS_HEADERS }
     );
   }
-}
+});

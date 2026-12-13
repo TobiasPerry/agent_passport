@@ -14,11 +14,12 @@ import {
 } from "@agent-passport/core/store";
 import { asPerson } from "@agent-passport/core/auth/identify";
 import { requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(
+export const GET = withAuthority(async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -28,9 +29,9 @@ export async function GET(
     return NextResponse.json({ error: `Role '${id}' not found` }, { status: 404 });
   }
   return NextResponse.json({ role });
-}
+});
 
-export async function PATCH(
+export const PATCH = withAuthority(async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -92,9 +93,9 @@ export async function PATCH(
     trace,
     state: getStateSnapshot(),
   });
-}
+});
 
-export async function DELETE(
+export const DELETE = withAuthority(async function DELETE(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -133,4 +134,4 @@ export async function DELETE(
     trace,
     state: getStateSnapshot(),
   });
-}
+});

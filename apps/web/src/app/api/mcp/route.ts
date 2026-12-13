@@ -6,6 +6,7 @@ import {
 } from "@agent-passport/core/auth/oauth";
 import { handleConnectionKeyMcp, isConnectionKey } from "@/lib/agentMcp";
 import { getRequestOrigin } from "@/lib/origin";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -48,7 +49,7 @@ export async function OPTIONS() {
 /**
  * MCP Streamable HTTP Gateway protected by OAuth 2.1 + CIMD + Agent Passport.
  */
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   const origin = getRequestOrigin(request);
   const resourceUri = `${origin}/api/mcp`;
 
@@ -192,4 +193,4 @@ export async function POST(request: Request) {
     },
     { status: 404 }
   );
-}
+});

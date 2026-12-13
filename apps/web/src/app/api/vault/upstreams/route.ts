@@ -10,20 +10,21 @@ import { beginUpstreamOAuth } from "@agent-passport/core/vault/upstream-oauth";
 import { openSystemToConnectedAgents } from "@/lib/agentMcp";
 import { oauthCallbackUrl } from "@/lib/vaultOAuth";
 import { logChange, requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+export const GET = withAuthority(async function GET(request: Request) {
   const person = requireHuman(request, "vault:read");
   if (person instanceof NextResponse) return person;
 
   return NextResponse.json({
     upstreams: listUpstreamMcpServers(),
   });
-}
+});
 
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   const person = requireHuman(request, "vault:manage");
   if (person instanceof NextResponse) return person;
 
@@ -84,4 +85,4 @@ export async function POST(request: Request) {
       err instanceof Error ? err.message : "Failed to register upstream MCP server";
     return NextResponse.json({ error: message }, { status: 400 });
   }
-}
+});

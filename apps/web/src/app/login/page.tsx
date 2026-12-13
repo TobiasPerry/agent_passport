@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { identifyHuman } from "@agent-passport/core/auth/identify";
 import { getHuman } from "@agent-passport/core/store";
+import { syncAuthority } from "@/lib/authority";
 import {
   COOKIE,
   SSO_COOKIE,
@@ -30,6 +31,7 @@ export default async function LoginPage({
 }: {
   searchParams: Promise<{ wrong?: string; next?: string; sso_error?: string }>;
 }) {
+  await syncAuthority().catch(() => {}); // the sign-in form must still show when storage is down
   const cookieStore = await cookies();
   const ssoSession = verifySsoSessionCookie(cookieStore.get(SSO_COOKIE)?.value);
   const keyPerson = identifyHuman(cookieStore.get(COOKIE)?.value);

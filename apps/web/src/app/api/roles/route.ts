@@ -14,18 +14,19 @@ import {
 } from "@agent-passport/core/store";
 import { asPerson } from "@agent-passport/core/auth/identify";
 import { requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+export const GET = withAuthority(async function GET(request: Request) {
   const person = requireHuman(request, "role:read");
   if (person instanceof NextResponse) return person;
 
   return NextResponse.json({ roles: listRoles() });
-}
+});
 
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   const t0 = performance.now();
   const person = requireHuman(request, "role:manage");
   if (person instanceof NextResponse) return person;
@@ -85,4 +86,4 @@ export async function POST(request: Request) {
     trace,
     state: getStateSnapshot(),
   });
-}
+});

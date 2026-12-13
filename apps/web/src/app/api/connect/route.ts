@@ -2,17 +2,20 @@ import { NextResponse } from "next/server";
 import { connectedAgents, createConnection } from "@/lib/agentMcp";
 import { getRequestOrigin } from "@/lib/origin";
 import { logChange, requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** Which agents hold a connection key right now, and whether they have used it. */
-export async function GET() {
+export const GET = withAuthority(async function GET(request: Request) {
+  const person = requireHuman(request, "trace:read");
+  if (person instanceof NextResponse) return person;
   return NextResponse.json({ agents: connectedAgents() });
-}
+});
 
 /** `{ name }` → a key for that agent and what to paste into it. The key is only returned here. */
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   const person = requireHuman(request, "agent:manage");
   if (person instanceof NextResponse) return person;
 
@@ -30,4 +33,4 @@ export async function POST(request: Request) {
     command: `claude mcp add --transport http agent-passport ${url} --header "${auth}"`,
     config: { mcpServers: { "agent-passport": { type: "http", url, headers: { Authorization: `Bearer ${made.key}` } } } },
   });
-}
+});

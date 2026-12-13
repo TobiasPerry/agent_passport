@@ -16,11 +16,12 @@ import {
 } from "@agent-passport/core/store";
 import { asPerson } from "@agent-passport/core/auth/identify";
 import { requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(
+export const GET = withAuthority(async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -47,9 +48,9 @@ export async function GET(
     effective: summary.effective,
     mcp_tools: tools,
   });
-}
+});
 
-export async function PATCH(
+export const PATCH = withAuthority(async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -123,4 +124,4 @@ export async function PATCH(
     trace,
     state: getStateSnapshot(),
   });
-}
+});

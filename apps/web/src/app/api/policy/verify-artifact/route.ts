@@ -4,6 +4,7 @@ import {
   verifySignedPassportArtifact,
 } from "@agent-passport/core/policy/passport-file";
 import { getPassport, isChainActive } from "@agent-passport/core/store";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 /**
  * Exports an issued passport as a portable `.passport.signed` JSON artifact.
  */
-export async function GET(request: Request) {
+export const GET = withAuthority(async function GET(request: Request) {
   const passportId = new URL(request.url).searchParams.get("passport_id") ?? "";
   if (!passportId.trim()) {
     return NextResponse.json(
@@ -35,13 +36,13 @@ export async function GET(request: Request) {
       "Cache-Control": "no-store",
     },
   });
-}
+});
 
 /**
  * Verifies a `.passport.signed` cryptographic artifact (Ed25519 chain, strict attenuation,
  * expiry, and live revocation/quarantine check if known to this Authority).
  */
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   let body: unknown;
   try {
     body = await request.json();
@@ -73,4 +74,4 @@ export async function POST(request: Request) {
     },
     { status: overallValid ? 200 : 422 }
   );
-}
+});

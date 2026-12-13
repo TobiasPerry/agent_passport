@@ -2,12 +2,13 @@ import { NextResponse } from "next/server";
 import { VaultUpdateInputSchema } from "@agent-passport/contracts";
 import { getStateSnapshot, updateVaultConfig } from "@agent-passport/core/store";
 import { logChange, requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   const person = requireHuman(request, "vault:manage", "agent:manage");
   if (person instanceof NextResponse) return person;
 
@@ -42,4 +43,4 @@ export async function POST(request: Request) {
     logChange(person, "agent:set_rules", agent_id, `House rules of '${agent_id}' are now: ${house_rules.join(" | ") || "none"}`);
   }
   return NextResponse.json(getStateSnapshot());
-}
+});

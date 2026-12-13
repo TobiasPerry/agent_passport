@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { buildAgentCimdDocument } from "@agent-passport/core/auth/cimd";
 import { getStoredAgent } from "@agent-passport/core/store";
 import { getRequestOrigin } from "@/lib/origin";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic";
 /**
  * Serves a spec-compliant CIMD (Client ID Metadata Document) for a registered agent.
  */
-export async function GET(
+export const GET = withAuthority(async function GET(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -33,4 +34,4 @@ export async function GET(
       "Access-Control-Allow-Origin": "*",
     },
   });
-}
+});

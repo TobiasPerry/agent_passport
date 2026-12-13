@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { createAuthorizationRequest } from "@agent-passport/core/auth/oauth";
 import { getRootKeys, listRoles } from "@agent-passport/core/store";
+import { saveAuthority, syncAuthority } from "@/lib/authority";
 import { allowLocalhostCimd } from "@/lib/origin";
 import { ConsentForm } from "./ConsentForm";
 
@@ -20,6 +21,7 @@ export default async function OAuthAuthorizePage({
   searchParams,
 }: AuthorizePageProps) {
   const params = await searchParams;
+  await syncAuthority(); // this page reads and writes state like a route does
   const clientId = firstParam(params.client_id);
   const redirectUri = firstParam(params.redirect_uri);
   const responseType = firstParam(params.response_type) || "code";
@@ -59,6 +61,7 @@ export default async function OAuthAuthorizePage({
         },
         { allowLocalhost: allowLocalhostCimd(requestOrigin) }
       );
+      await saveAuthority();
     } catch (err) {
       errorMessage =
         err instanceof Error ? err.message : "Failed to verify CIMD client";

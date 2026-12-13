@@ -14,12 +14,13 @@ import {
 import { rollbackPassportActions } from "@agent-passport/core/vault/connectors";
 import { asPerson } from "@agent-passport/core/auth/identify";
 import { requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(
+export const POST = withAuthority(async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -90,4 +91,4 @@ export async function POST(
     trace,
     state: getStateSnapshot(),
   });
-}
+});

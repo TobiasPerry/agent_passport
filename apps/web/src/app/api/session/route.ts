@@ -2,12 +2,13 @@ import { NextResponse } from "next/server";
 import { identifyHuman } from "@agent-passport/core/auth/identify";
 import { getHuman } from "@agent-passport/core/store";
 import { COOKIE, SSO_COOKIE, loginRequired, signedIn } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 // OWNED BY: DEV 2. The form at /login posts here. An empty key signs out.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+export const GET = withAuthority(async function GET(request: Request) {
   const person = signedIn(request);
   if (!person) {
     return NextResponse.json({ signed_in: false, principal: null });
@@ -22,9 +23,9 @@ export async function GET(request: Request) {
       can_switch: loginRequired(),
     },
   });
-}
+});
 
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   const form = await request.formData();
   const key = String(form.get("key") ?? "").trim();
   const person = identifyHuman(key);
@@ -51,7 +52,7 @@ export async function POST(request: Request) {
     });
   }
   return res;
-}
+});
 
 /** Only a path on this site, so the login form can't be used to send someone elsewhere. */
 function safeNext(value: FormDataEntryValue | null): string {

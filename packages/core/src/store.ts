@@ -200,6 +200,8 @@ interface InternalStore {
   pendingPassports: Map<string, PendingPassport>;
   /** sha256 of a connection key -> the agent that holds it. */
   connectionKeys: Map<string, string>;
+  /** Per connected agent: when its key was last used, and its last passport request. */
+  connectionActivity: Map<string, { seen_at?: number; last_request?: string }>;
   requestTexts: Map<string, string>;
   vault: {
     github_token: string;
@@ -216,6 +218,8 @@ interface Persistence {
   storage: PassportStorage;
   /** What storage holds per collection, to write only what changed. */
   written: Map<string, string>;
+  /** Changes with every write, so other instances on the same storage know to reload. */
+  rev?: string;
   timer?: ReturnType<typeof setTimeout>;
   writing?: Promise<void>;
 }
@@ -989,6 +993,7 @@ function hydrateStore(
     passportTaints: new Map(persisted.passportTaints ?? []),
     serviceTokens,
     connectionKeys: new Map(),
+    connectionActivity: new Map(),
     seenNonces: new Map(persisted.seenNonces ?? []),
     denialStrikes: new Map(persisted.denialStrikes ?? []),
     actionJournal: Array.isArray(persisted.actionJournal)
@@ -1170,6 +1175,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
     pendingApprovals: new Map(),
     pendingPassports: new Map(),
     connectionKeys: new Map(),
+    connectionActivity: new Map(),
     requestTexts: new Map(),
     vault: {
       github_token: preserveToken ?? process.env.GITHUB_TOKEN ?? "",
@@ -1218,6 +1224,7 @@ function getStore(): InternalStore {
   if (!s.requestTexts) s.requestTexts = new Map();
   if (!s.pendingPassports) s.pendingPassports = new Map();
   if (!s.connectionKeys) s.connectionKeys = new Map();
+  if (!s.connectionActivity) s.connectionActivity = new Map();
   scheduleFlush();
   return s;
 }
@@ -1225,9 +1232,12 @@ function getStore(): InternalStore {
 // ----------------------------------------------------------------------------
 // Persistence. The store above stays the synchronous working copy; a storage
 // adapter (see storage.ts) is read once at start-up and written behind it.
-// ponytail: each change rewrites the whole collection it touched, and one
-// process owns the data (last writer wins). Per-record writes and a reload
-// hook are the upgrade when several instances share one database.
+// Several instances can share one storage (serverless): every write also
+// changes a revision marker, and refreshFromStorage() reloads when another
+// instance moved it. Call it before a request and flushStorage() after it.
+// ponytail: each change rewrites the whole collection it touched, and two
+// instances changing the same collection at the same moment is last writer
+// wins. Per-record writes are the upgrade if that ever matters.
 // ----------------------------------------------------------------------------
 
 const FLUSH_DELAY_MS = 200;
@@ -1264,12 +1274,14 @@ export function flushStorage(): Promise<void> {
   if (!p) return Promise.resolve();
   p.writing = (p.writing ?? Promise.resolve()).then(async () => {
     // Read here, not above: a reset swaps the whole store for a new one.
+    let changed = false;
     for (const [key, value] of Object.entries(globalThis.__agentPassportStore ?? {})) {
       const raw = encodeState(value);
       if (p.written.get(key) === raw) continue;
       try {
         await p.storage.set(key, raw);
         p.written.set(key, raw);
+        changed = true;
       } catch (err) {
         console.error(
           `[agent-passport] could not save '${key}':`,
@@ -1277,8 +1289,55 @@ export function flushStorage(): Promise<void> {
         );
       }
     }
+    if (!changed) return;
+    // Written after the collections: a reader that sees the new marker finds them all there.
+    const rev = crypto.randomUUID();
+    try {
+      await p.storage.set(REV_KEY, rev);
+      p.rev = rev;
+    } catch (err) {
+      console.error("[agent-passport] could not save the revision marker:", err instanceof Error ? err.message : err);
+    }
   });
   return p.writing;
+}
+
+const REV_KEY = "__rev";
+
+/** Copies what storage holds over the working store. Collections that did not change are left alone. */
+async function loadFromStorage(p: Persistence): Promise<void> {
+  const store = getStore() as unknown as Record<string, unknown>;
+  const keys = Object.keys(store);
+  const raws = await Promise.all(keys.map((key) => p.storage.get(key)));
+  keys.forEach((key, i) => {
+    const raw = raws[i];
+    if (raw === null) return;
+    // A signing key given in the environment is the authority's identity; it wins.
+    if (key === "root" && process.env.ROOT_PRIVKEY) {
+      if (raw === encodeState(store[key])) p.written.set(key, raw);
+      return;
+    }
+    if (raw === p.written.get(key)) return;
+    store[key] = decodeState(raw);
+    p.written.set(key, raw);
+  });
+  const vault = getStore().vault;
+  if (!vault.github_token) vault.github_token = process.env.GITHUB_TOKEN ?? "";
+}
+
+/**
+ * Picks up what another instance saved to the same storage. One small read when nothing
+ * changed. Returns true when the working store was reloaded.
+ */
+export async function refreshFromStorage(): Promise<boolean> {
+  const p = globalThis.__agentPassportPersistence;
+  if (!p) return false;
+  await p.writing; // never reload over a write that is still going out
+  const rev = await p.storage.get(REV_KEY);
+  if (rev === null || rev === p.rev) return false;
+  await loadFromStorage(p);
+  p.rev = rev;
+  return true;
 }
 
 /**
@@ -1286,22 +1345,13 @@ export function flushStorage(): Promise<void> {
  * Call once at start-up, before serving requests (see createAgentPassport).
  */
 export async function attachStorage(storage: PassportStorage): Promise<void> {
-  const store = getStore() as unknown as Record<string, unknown>;
-  const written = new Map<string, string>();
-  for (const key of Object.keys(store)) {
-    // A signing key given in the environment is the authority's identity; it wins.
-    if (key === "root" && process.env.ROOT_PRIVKEY) continue;
-    const raw = await storage.get(key);
-    if (raw === null) continue;
-    store[key] = decodeState(raw);
-    written.set(key, raw);
-  }
-  const vault = getStore().vault;
-  if (!vault.github_token) vault.github_token = process.env.GITHUB_TOKEN ?? "";
+  const next: Persistence = { storage, written: new Map() };
+  next.rev = (await storage.get(REV_KEY)) ?? undefined;
+  await loadFromStorage(next);
   if (globalThis.__agentPassportPersistence?.timer) {
     clearTimeout(globalThis.__agentPassportPersistence.timer);
   }
-  globalThis.__agentPassportPersistence = { storage, written };
+  globalThis.__agentPassportPersistence = next;
   await flushStorage();
 }
 
@@ -1316,6 +1366,36 @@ export function agentForConnectionKey(keyHash: string): string | undefined {
 /** Every agent that holds at least one connection key. */
 export function listConnectionKeyAgents(): string[] {
   return [...new Set(getStore().connectionKeys.values())];
+}
+
+/** When this agent last used its connection key, if it ever did. */
+export function connectionSeenAt(agentId: string): number | undefined {
+  return getStore().connectionActivity.get(agentId)?.seen_at;
+}
+
+/** Records that the agent just used its key. Kept coarse so a chatty agent does not cause a write per call. */
+export function noteConnectionSeen(agentId: string, now = Date.now()): void {
+  const s = getStore();
+  const known = s.connectionActivity.get(agentId);
+  if (known?.seen_at && now - known.seen_at < 60_000) return;
+  s.connectionActivity.set(agentId, { ...known, seen_at: now });
+}
+
+/** A new key was made for the agent: it has not been used yet. */
+export function forgetConnectionSeen(agentId: string): void {
+  const s = getStore();
+  const known = s.connectionActivity.get(agentId);
+  if (known?.seen_at) s.connectionActivity.set(agentId, { ...known, seen_at: undefined });
+}
+
+/** The passport request (trace id) this agent made last, so it can ask how it went. */
+export function connectionLastRequest(agentId: string): string | undefined {
+  return getStore().connectionActivity.get(agentId)?.last_request;
+}
+
+export function noteConnectionRequest(agentId: string, traceId: string): void {
+  const s = getStore();
+  s.connectionActivity.set(agentId, { ...s.connectionActivity.get(agentId), last_request: traceId });
 }
 
 function maskToken(token: string): string {
@@ -1943,6 +2023,7 @@ export function removeAgent(
   for (const [hash, holder] of s.connectionKeys) {
     if (holder === agentId) s.connectionKeys.delete(hash);
   }
+  s.connectionActivity.delete(agentId);
   for (const [clientId, client] of s.connectedCimdClients) {
     if (client.agent_id === agentId) s.connectedCimdClients.delete(clientId);
   }

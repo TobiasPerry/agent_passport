@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { verifyLog } from "@agent-passport/core/crypto/audit";
 import { getRequestText, getStateSnapshot } from "@agent-passport/core/store";
 import { requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 // OWNED BY: DEV 2. The whole log, whether it is intact, and exactly what each agent asked for.
 //   GET /api/audit            every event, newest first
@@ -10,7 +11,7 @@ import { requireHuman } from "@/lib/session";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+export const GET = withAuthority(async function GET(request: Request) {
   const person = requireHuman(request, "trace:read");
   if (person instanceof NextResponse) return person;
 
@@ -27,4 +28,4 @@ export async function GET(request: Request) {
     },
     { headers: { "Cache-Control": "no-store" } }
   );
-}
+});

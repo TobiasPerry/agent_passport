@@ -14,6 +14,7 @@ import {
   popPendingApproval,
   revokePassport,
 } from "@agent-passport/core/store";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -105,7 +106,7 @@ function slackDecisionResponse(params: {
   });
 }
 
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   const signingSecret = process.env.SLACK_SIGNING_SECRET?.trim();
   if (!signingSecret) {
     return NextResponse.json(
@@ -304,4 +305,4 @@ export async function POST(request: Request) {
     traceId,
     passportId,
   });
-}
+});

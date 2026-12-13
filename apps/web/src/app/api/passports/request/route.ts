@@ -3,13 +3,14 @@ import { PassportRequestInputSchema } from "@agent-passport/contracts";
 import { requestAgentPassport } from "@agent-passport/core/chief/issuance";
 import { getPassport, getPendingPassport, getStateSnapshot } from "@agent-passport/core/store";
 import { signedIn } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 // OWNED BY: DEV 2 (see DEV2_CHIEF_AGENTS.md)
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** The agent signs its request (see signRequest). A signed-in person can also ask for it, unsigned. */
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   const parsed = PassportRequestInputSchema.safeParse(await request.json().catch(() => undefined));
   if (!parsed.success) {
     return NextResponse.json(
@@ -32,10 +33,10 @@ export async function POST(request: Request) {
     trace: result.trace,
     chief_reasoning: result.chief_reasoning,
   });
-}
+});
 
 /** Has a person answered yet? `?trace_id=` is the one from the 202 response. */
-export async function GET(request: Request) {
+export const GET = withAuthority(async function GET(request: Request) {
   const id = new URL(request.url).searchParams.get("trace_id") ?? "";
   if (getPendingPassport(id)) return NextResponse.json({ status: "PENDING_APPROVAL" });
   const answer = getStateSnapshot().traces.find(
@@ -50,4 +51,4 @@ export async function GET(request: Request) {
       ? { passport: getPassport(answer.passport_id), chief_reasoning: reasons }
       : { error: reasons }),
   });
-}
+});

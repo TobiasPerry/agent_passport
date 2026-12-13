@@ -5,9 +5,13 @@ import { executeMcpToolCall } from "@agent-passport/core/auth/oauth";
 import { CATALOG, catalogActionToMcpTool } from "@agent-passport/core/catalog";
 import { askForPassport } from "@agent-passport/core/chief/issuance";
 import { VAULT_KEY_IDS, grantableScope, hasAccess } from "@/lib/vaultAccess";
+import { saveAuthority, syncAuthority } from "@/lib/authority";
 import {
   agentForConnectionKey,
   appendTrace,
+  connectionLastRequest,
+  connectionSeenAt,
+  forgetConnectionSeen,
   getAgentEffectivePermissions,
   getPassport,
   getPendingPassport,
@@ -16,6 +20,8 @@ import {
   isChainActive,
   listConnectionKeyAgents,
   listUpstreamMcpServers,
+  noteConnectionRequest,
+  noteConnectionSeen,
   registerAgent,
   saveConnectionKey,
   updateVaultConfig,
@@ -34,18 +40,8 @@ const KEY_PREFIX = "apk_";
 const WAIT_MS = 90_000; // how long one tool call waits for a person before telling the agent to ask again
 const DEFAULT_ROLE = "devops_ops"; // the most a connected agent can ever be granted
 
-declare global {
-  // eslint-disable-next-line no-var
-  var __agentPassportConnections:
-    | { lastRequest: Map<string, string>; seen: Map<string, number> }
-    | undefined;
-}
-
-function connections() {
-  const c = (globalThis.__agentPassportConnections ??= { lastRequest: new Map(), seen: new Map() });
-  c.seen ??= new Map(); // added later: keeps a hot-reloaded server working
-  return c;
-}
+// What we remember per connected agent (key last used, last request) lives in the core store,
+// so every instance of a serverless deployment sees the same thing.
 const digest = (key: string) => createHash("sha256").update(key).digest("hex");
 
 export const isConnectionKey = (token: string) => token.startsWith(KEY_PREFIX);
@@ -71,7 +67,7 @@ export function createConnection(name: string): { ok: true; agent_id: string; ke
   const key = KEY_PREFIX + randomBytes(24).toString("base64url");
   // Earlier keys for this agent keep working: connecting twice must not cut off the first setup.
   saveConnectionKey(digest(key), agentId);
-  connections().seen.delete(agentId); // the new key has not been used yet
+  forgetConnectionSeen(agentId); // the new key has not been used yet
   return { ok: true, agent_id: agentId, key };
 }
 
@@ -117,15 +113,9 @@ export function openSystemToConnectedAgents(systemId: string) {
   }
 }
 
-/** Call when an agent is removed: its keys are gone from the store, this drops what we remembered of it. */
-export function forgetConnection(agentId: string) {
-  connections().seen.delete(agentId);
-  connections().lastRequest.delete(agentId);
-}
-
 /** Agents holding a key, and when each last talked to us with it (null: never yet). */
 export const connectedAgents = () =>
-  listConnectionKeyAgents().map((agent_id) => ({ agent_id, seen_at: connections().seen.get(agent_id) ?? null }));
+  listConnectionKeyAgents().map((agent_id) => ({ agent_id, seen_at: connectionSeenAt(agent_id) ?? null }));
 
 // ---------------------------------------------------------------------------
 
@@ -139,7 +129,11 @@ function answerTo(traceId: string): TraceEvent | undefined {
 
 async function waitForAnswer(traceId: string): Promise<TraceEvent | undefined> {
   const until = Date.now() + WAIT_MS;
+  // The person may answer through another instance: save the request so that one can see it,
+  // and look at the shared state on every round. Both do nothing on a single machine.
+  await saveAuthority();
   for (;;) {
+    await syncAuthority();
     const answer = answerTo(traceId);
     if (answer || Date.now() > until) return answer;
     await sleep(400);
@@ -202,12 +196,12 @@ async function requestPassport(agentId: string, args: Record<string, unknown>): 
   const result = await askForPassport(agentId, task.slice(0, 500));
   if (result.ok) return { text: `Passport granted.\n${describePassport(result.passport)}` };
   if (!result.pending) return { text: `No passport: ${result.error}`, isError: true, meta: { status: "BLOCKED", trace_id: result.trace.trace_id } };
-  connections().lastRequest.set(agentId, result.trace.trace_id);
+  noteConnectionRequest(agentId, result.trace.trace_id);
   return passportDecision(result.trace.trace_id);
 }
 
 async function passportStatus(agentId: string): Promise<ToolResult> {
-  const waiting = connections().lastRequest.get(agentId);
+  const waiting = connectionLastRequest(agentId);
   if (waiting && getPendingPassport(waiting)) return passportDecision(waiting);
   const passport = activePassport(agentId);
   if (passport) return { text: describePassport(passport), meta: { status: "APPROVED", passport_id: passport.passport_id } };
@@ -323,7 +317,7 @@ export async function handleConnectionKeyMcp(request: Request, key: string): Pro
     );
   }
 
-  connections().seen.set(agentId, Date.now());
+  noteConnectionSeen(agentId);
 
   let rpc: { id?: string | number | null; method?: string; params?: Record<string, unknown> };
   try {

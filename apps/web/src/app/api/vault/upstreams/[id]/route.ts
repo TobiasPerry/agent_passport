@@ -5,11 +5,12 @@ import {
 } from "@agent-passport/core/store";
 import { syncUpstreamMcpTools } from "@agent-passport/core/vault/mcp-upstream";
 import { logChange, requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(
+export const POST = withAuthority(async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -29,9 +30,9 @@ export async function POST(
       err instanceof Error ? err.message : "Failed to sync upstream MCP tools";
     return NextResponse.json({ error: message }, { status: 404 });
   }
-}
+});
 
-export async function DELETE(
+export const DELETE = withAuthority(async function DELETE(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -51,4 +52,4 @@ export async function DELETE(
     deleted: id,
     upstreams: listUpstreamMcpServers(),
   });
-}
+});

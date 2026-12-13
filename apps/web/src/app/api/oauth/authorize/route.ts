@@ -9,6 +9,7 @@ import {
 import { getOAuthStore } from "@agent-passport/core/store";
 import { allowLocalhostCimd, getRequestOrigin, isLocalOrigin } from "@/lib/origin";
 import { logChange, requireHuman } from "@/lib/session";
+import { withAuthority } from "@/lib/authority";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,7 +39,7 @@ const DenySchema = z.object({
   request_id: z.string().min(1),
 });
 
-export async function POST(request: Request) {
+export const POST = withAuthority(async function POST(request: Request) {
   let body: unknown;
   try {
     body = await request.json();
@@ -161,4 +162,4 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
-}
+});
