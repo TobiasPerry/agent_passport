@@ -9,7 +9,7 @@ import type {
   TraceEvent,
 } from "@agent-passport/contracts";
 import { authorizeCapability } from "../auth/authorize";
-import { asPerson, distrust, identifyAgent, type Who } from "../auth/identify";
+import { asPerson, distrust, identifyAgent, identifyOAuthAgent, type Who } from "../auth/identify";
 import { serviceOf } from "../catalog";
 import { intersectScope, isStrictSubset } from "../crypto/attenuation";
 import { signedText, signPassport, verifyPassportChain } from "../crypto/passport";
@@ -393,6 +393,47 @@ export async function requestAgentPassport(input: PassportRequestInput, person?:
   return { ok: false, pending: true, error: why, trace };
 }
 
+/**
+ * An agent that is already connected (MCP) asks for a passport in plain words. Unlike
+ * requestAgentPassport, nothing is issued here, even with no spending: a person grants or denies
+ * every request, and decidePassport signs it when they grant.
+ */
+export async function askForPassport(agentId: string, task: string, ttlSeconds = 3600): Promise<Result> {
+  const t0 = performance.now();
+  const agent = getStoredAgent(agentId);
+  const input = { agent_id: agentId, task, ttl_seconds: ttlSeconds };
+  const from: From = { who: agent ? identifyOAuthAgent(agentId, input) : {}, text: signedText(input) };
+  const deny = (reasons: string[], llmMs = 0) => blocked("MINT", agentId, "unassigned", reasons, from, took(t0, llmMs));
+
+  const may = authorizeCapability({ caller: { principal_id: agentId, principal_type: "agent" }, capability: "passport:mint" });
+  if (!agent || agent.is_sub_agent || !may.allowed) return deny(agent ? may.reasons : [`Unknown agent '${agentId}'`]);
+
+  const llmStart = performance.now();
+  const proposal = await proposeScope(task, getAgentEffectivePermissions(agent.agent_id)!.ceiling_scope);
+  const llmMs = performance.now() - llmStart;
+  const scope = normalise(proposal.scope);
+  if (isEmpty(scope)) {
+    return deny([`No passport to offer: nothing in this task can be granted to this agent. ${proposal.reasoning}`], llmMs);
+  }
+
+  const why = `${agent.display_name} asks for a passport. Task: "${task}"`;
+  const trace = logEvent(
+    {
+      event_type: "MINT",
+      agent_id: agent.agent_id,
+      passport_id: "unassigned",
+      action: "authority:issue_passport",
+      resource: scope.allowed_resources.join(", "),
+      amount_cents: scope.max_spend_cents,
+      status: "PENDING_APPROVAL",
+      deterministic: { verdict: "ESCALATE", reasons: [why, proposal.reasoning], latency_ms: took(t0, llmMs) },
+    },
+    from
+  );
+  savePendingPassport(trace.trace_id, { agent_id: agent.agent_id, task, scope, ttl_seconds: ttlSeconds, reasoning: proposal.reasoning });
+  return { ok: false, pending: true, error: why, trace };
+}
+
 /** A person answers a waiting passport request. Undefined when `traceId` is not one. */
 export function decidePassport(
   traceId: string,
@@ -445,7 +486,7 @@ export function decidePassport(
   }
   return close(
     "APPROVED",
-    `${vote.approvers.join(" and ")} approved spending up to ${dollars(scope.max_spend_cents)}. ${draft.reasoning}`,
+    `${vote.approvers.join(" and ")} granted this passport${scope.max_spend_cents ? `, spending up to ${dollars(scope.max_spend_cents)}` : ""}. ${draft.reasoning}`,
     signRoot({ ...draft, scope }, approver),
     scope.max_spend_cents
   );

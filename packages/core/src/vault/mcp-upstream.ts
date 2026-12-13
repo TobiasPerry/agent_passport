@@ -20,6 +20,7 @@ import {
   upsertUpstreamMcpServer,
   type StoredUpstreamMcpServer,
 } from "../store";
+import { forgetUpstreamTokens, upstreamAccessToken } from "./upstream-oauth";
 
 // ============================================================================
 // Universal Downstream MCP Vault Proxy
@@ -31,7 +32,7 @@ import {
 
 const UPSTREAM_TIMEOUT_MS = 10_000;
 const UPSTREAM_MAX_BYTES = 512 * 1024;
-const MCP_PROTOCOL_VERSION = "2025-03-26";
+const MCP_PROTOCOL_VERSION = "2025-06-18";
 const MCP_CLIENT_INFO = {
   name: "agent-passport-vault-proxy",
   version: "0.1.0",
@@ -376,6 +377,17 @@ async function parseUpstreamRpcResponse(
   return parsed as Record<string, unknown>;
 }
 
+async function authHeaders(
+  server: StoredUpstreamMcpServer,
+  options: CimdResolveOptions
+): Promise<Record<string, string>> {
+  if (server.oauth) {
+    return { Authorization: `Bearer ${await upstreamAccessToken(server, options)}` };
+  }
+  const secret = resolveUpstreamAuthHeader(server);
+  return secret ? { [server.auth_header_name || "Authorization"]: secret } : {};
+}
+
 async function postUpstreamHttp(
   server: StoredUpstreamMcpServer,
   body: Record<string, unknown>,
@@ -388,11 +400,8 @@ async function postUpstreamHttp(
     Accept: "application/json, text/event-stream",
     "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
     "User-Agent": "agent-passport-vault-proxy/1.0",
+    ...(await authHeaders(server, options)),
   };
-  const secret = resolveUpstreamAuthHeader(server);
-  if (secret) {
-    headers[server.auth_header_name || "Authorization"] = secret;
-  }
   if (sessionId) {
     headers["Mcp-Session-Id"] = sessionId;
   }
@@ -560,6 +569,12 @@ async function callUpstreamJsonRpc(
 
   if (!res.ok) {
     await drainResponseQuietly(res);
+    if (res.status === 401 && server.oauth) {
+      forgetUpstreamTokens(server);
+      throw new Error(
+        `'${server.display_name}' no longer accepts the sign-in. Sign in again from the vault.`
+      );
+    }
     throw new Error(
       `Upstream MCP '${server.upstream_id}' returned HTTP ${res.status}`
     );
@@ -583,6 +598,103 @@ async function callUpstreamJsonRpc(
   }
 
   return (parsed.result as Record<string, unknown>) ?? {};
+}
+
+// ----------------------------------------------------------------------------
+// Any HTTP API with a key. Stored like an MCP server, but it has exactly one
+// tool, `request`, and the vault adds the key to each call it lets through.
+// ponytail: one tool means a passport allows every method on that API. Split
+// into read and write tools when a passport should be able to grant only GET.
+// ----------------------------------------------------------------------------
+
+const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+const HTTP_MAX_REPLY_CHARS = 20_000;
+
+function httpApiTools(server: StoredUpstreamMcpServer): UpstreamMcpTool[] {
+  return [
+    {
+      name: "request",
+      namespaced_name: `${server.upstream_id}__request`,
+      action: `mcp:${server.upstream_id}:request`,
+      description: `[${server.upstream_id}] Call the ${server.display_name} API at ${server.url}. The key is added for you; never send one.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          method: { type: "string", enum: HTTP_METHODS },
+          path: {
+            type: "string",
+            description: "Path under the base URL, starting with '/'.",
+          },
+          query: {
+            type: "object",
+            description: "Query string parameters.",
+            additionalProperties: { type: "string" },
+          },
+          body: { description: "JSON body for POST, PUT and PATCH." },
+        },
+        required: ["method", "path"],
+      },
+    },
+  ];
+}
+
+async function callHttpApi(
+  server: StoredUpstreamMcpServer,
+  args: Record<string, unknown>,
+  options: CimdResolveOptions
+): Promise<{ ok: boolean; text: string }> {
+  const method = String(args.method ?? "GET").toUpperCase();
+  if (!HTTP_METHODS.includes(method)) {
+    throw new Error(`Method must be one of ${HTTP_METHODS.join(", ")}`);
+  }
+  const path = typeof args.path === "string" ? args.path : "";
+  if (!path.startsWith("/")) throw new Error("path must start with '/'");
+
+  // The key may only ever travel to the address it was stored for: the URL is
+  // built on the stored origin, then checked again after the parser has
+  // resolved any '..' or odd slashes in the path.
+  const base = new URL(server.url);
+  const basePath = base.pathname.replace(/\/$/, "");
+  const url = new URL(`${base.origin}${basePath}${path}`);
+  url.hash = "";
+  if (
+    url.origin !== base.origin ||
+    !(url.pathname === basePath || url.pathname.startsWith(`${basePath}/`))
+  ) {
+    throw new Error("path leaves the address this key was stored for");
+  }
+  if (args.query && typeof args.query === "object") {
+    for (const [k, v] of Object.entries(args.query)) {
+      if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
+    }
+  }
+  const urlCheck = await validateCimdUrl(url.toString(), options, false);
+  if (!urlCheck.ok) throw new Error(urlCheck.error);
+
+  const sendsBody = args.body !== undefined && method !== "GET" && method !== "DELETE";
+  const res = await (options.fetchImpl ?? fetch)(url, {
+    method,
+    headers: {
+      Accept: "application/json",
+      "User-Agent": "agent-passport-vault-proxy/1.0",
+      ...(sendsBody ? { "Content-Type": "application/json" } : {}),
+      ...(await authHeaders(server, options)),
+    },
+    body: sendsBody
+      ? typeof args.body === "string"
+        ? args.body
+        : JSON.stringify(args.body)
+      : undefined,
+    // A redirect would carry the key to wherever the API points.
+    redirect: "error",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  });
+  const body = await readBoundedText(res, UPSTREAM_MAX_BYTES, server.upstream_id);
+  const shown =
+    body.length > HTTP_MAX_REPLY_CHARS
+      ? `${body.slice(0, HTTP_MAX_REPLY_CHARS)}\n[cut: ${body.length - HTTP_MAX_REPLY_CHARS} more characters]`
+      : body;
+  return { ok: res.ok, text: `HTTP ${res.status}\n${shown}` };
 }
 
 function normalizeDiscoveredTools(
@@ -668,7 +780,29 @@ export async function registerUpstreamMcpServer(
     discovered_tools: existing?.discovered_tools ?? [],
     last_synced_at: existing?.last_synced_at,
     enabled: input.enabled ?? true,
+    kind: input.kind ?? existing?.kind ?? "mcp",
   };
+
+  // OAuth when asked for, and still OAuth when a signed-in system is saved
+  // again without a key (renamed, switched off, tools re-picked).
+  const usesSignIn =
+    input.auth === "oauth" ||
+    (input.auth === undefined && !authHeader && !server.secret_env && Boolean(existing?.oauth));
+  if (usesSignIn) {
+    server.auth_header = "";
+    server.secret_env = undefined;
+    // Tokens belong to one address; a new address means signing in again.
+    server.oauth = existing?.url === input.url ? existing.oauth : undefined;
+    if (!server.oauth?.access_token) {
+      // Nothing to read yet: a person signs in next (beginUpstreamOAuth).
+      return { summary: upsertUpstreamMcpServer(server) };
+    }
+  }
+  if (server.kind === "http") {
+    server.discovered_tools = httpApiTools(server);
+    server.last_synced_at = Date.now();
+    return { summary: upsertUpstreamMcpServer(server) };
+  }
 
   let discoveryError: string | undefined;
   if (input.discover_tools !== false && server.enabled) {
@@ -705,6 +839,11 @@ export async function syncUpstreamMcpTools(
   const server = getStoredUpstreamMcpServer(upstreamId);
   if (!server) {
     throw new Error(`Upstream MCP server '${upstreamId}' not found`);
+  }
+  if (server.kind === "http") {
+    server.discovered_tools = httpApiTools(server);
+    server.last_synced_at = Date.now();
+    return upsertUpstreamMcpServer(server);
   }
   const result = await callUpstreamJsonRpc(server, "tools/list", {}, options);
   server.discovered_tools = normalizeDiscoveredTools(
@@ -838,6 +977,28 @@ export async function executeUpstreamMcpTool(input: {
         tool: input.toolName,
       },
     };
+  }
+
+  if (server.kind === "http") {
+    try {
+      const reply = await callHttpApi(server, input.args, input.options ?? {});
+      return {
+        ok: reply.ok,
+        summary: redactSecretsFromText(reply.text),
+        data: {
+          mode: "live",
+          upstream_id: server.upstream_id,
+          domain: server.domain,
+          tool: input.toolName,
+        },
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "request failed";
+      return {
+        ok: false,
+        summary: redactSecretsFromText(`'${server.upstream_id}' request failed: ${msg}`),
+      };
+    }
   }
 
   try {

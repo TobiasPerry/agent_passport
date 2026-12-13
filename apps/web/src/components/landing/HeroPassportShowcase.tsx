@@ -116,7 +116,12 @@ export function HeroPassportShowcase() {
                 </div>
 
                 {/* Primary obsidian & brushed-chrome passport cover */}
-                <div className="relative z-10 w-fit transition-transform duration-300 group-hover:-translate-y-1">
+                <div
+                  key={isQuarantined ? "cover-quarantined" : "cover-valid"}
+                  className={`relative z-10 w-fit transition-transform duration-300 group-hover:-translate-y-1 ${
+                    isQuarantined ? "ap-fade-up" : ""
+                  }`}
+                >
                   <PassportCover
                     agentId="muse"
                     displayName="Muse"
@@ -132,16 +137,6 @@ export function HeroPassportShowcase() {
                       background: `radial-gradient(circle at ${tilt.gx}% ${tilt.gy}%, rgba(255,255,255,0.16) 0%, transparent 56%)`,
                     }}
                   />
-
-                  {/* Animated impact stamp overlay when switching to Quarantined */}
-                  {isQuarantined && (
-                    <div
-                      key="quarantine-stamp"
-                      className="ap-stamp-slam pointer-events-none absolute left-[24px] top-[118px] z-20 rounded-[6px] border-2 border-[#E0705C] bg-[#1d0f0c]/80 px-2.5 py-1 font-sans text-[17px] font-extrabold tracking-[0.14em] text-[#E0705C] shadow-[0_8px_20px_rgba(0,0,0,0.4)]"
-                    >
-                      SUSPENDED
-                    </div>
-                  )}
                 </div>
 
                 {/* Tactile margin badges */}

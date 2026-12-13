@@ -15,6 +15,21 @@ export const SSO_STATE_COOKIE = "ap_sso_state";
 export const SESSION_MAX_AGE_SECONDS = 12 * 3600;
 const STATE_MAX_AGE_SECONDS = 10 * 60;
 
+/**
+ * Sign-in is only for a shared or hosted Authority. With HUMAN_KEYS empty on your own machine,
+ * whoever opens Mission Control is the owner. Same rule as LOGIN_REQUIRED in middleware.ts.
+ */
+export const loginRequired = () =>
+  Boolean(process.env.HUMAN_KEYS?.trim()) ||
+  Boolean(process.env.GITHUB_OAUTH_CLIENT_ID?.trim()) ||
+  Boolean(process.env.OIDC_ISSUER?.trim()) ||
+  process.env.NODE_ENV === "production";
+const OWNER: PrincipalIdentity = {
+  principal_id: "human:tobias",
+  principal_type: "human",
+  auth_method: "human_session",
+};
+
 export type SsoProvider = "github" | "oidc";
 
 export interface SsoSessionPayload {
@@ -220,6 +235,7 @@ export function readCookie(request: Request, name: string): string | undefined {
 
 /** Browsers send the `ap_sso` or `passport_key` cookie set at /login. Scripts send `Authorization: Bearer <key>`. */
 export function signedIn(request: Request): PrincipalIdentity | undefined {
+  if (!loginRequired()) return OWNER;
   const bearer = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization")?.trim() ?? "")?.[1];
   if (bearer) {
     return identifyHuman(bearer);

@@ -64,6 +64,8 @@ interface AgentsViewProps {
   agents: AgentProfile[];
   passports: AgentPassport[];
   connectedCimdClients?: ConnectedCimdClient[];
+  /** Body of the Roles tab (role management), supplied by the page. */
+  rolesTab?: React.ReactNode;
   onEditAgentPolicy: (agent: AgentProfile) => void;
   onViewFullPolicyYaml: () => void;
   onOpenConnectModal: () => void;
@@ -75,6 +77,7 @@ export function AgentsView({
   agents,
   passports,
   connectedCimdClients = [],
+  rolesTab,
   onEditAgentPolicy,
   onViewFullPolicyYaml,
   onOpenConnectModal,
@@ -84,6 +87,7 @@ export function AgentsView({
   const topAgents = agents.filter((a) => !a.is_sub_agent);
   const openAgent = (agentId: string) =>
     onOpenAgent ? onOpenAgent(agentId) : onGoToPassports();
+  const [tab, setTab] = useState<"agents" | "roles">("agents");
 
   return (
     <section className="mx-auto w-full max-w-[1040px] space-y-7">
@@ -95,6 +99,7 @@ export function AgentsView({
           </h1>
           <p className="mt-1 text-[14.5px] text-muted">
             Set spending caps, allowed tools, live guardrails, and endorsements for each agent.
+            Roles are the starting limits you can reuse across agents.
           </p>
         </div>
 
@@ -118,6 +123,34 @@ export function AgentsView({
         </div>
       </div>
 
+      {rolesTab && (
+        <div className="flex gap-6 border-b border-line text-[14px] font-semibold" role="tablist">
+          {(
+            [
+              ["agents", `Agents · ${topAgents.length}`],
+              ["roles", "Roles"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              onClick={() => setTab(id)}
+              className={`-mb-px border-b-2 pb-3 ${
+                tab === id ? "border-ink text-ink" : "border-transparent text-muted hover:text-ink"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tab === "roles" && rolesTab}
+
+      {tab === "agents" && (
+      <>
       {/* Agent Cards */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {topAgents.map((agent) => {
@@ -159,7 +192,12 @@ export function AgentsView({
                     </div>
                   </div>
 
-                  {activePass ? (
+                  {agent.status === "SUSPENDED" || agent.status === "REVOKED" ? (
+                    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-block-line bg-block-soft px-2.5 py-0.5 text-[11.5px] font-medium text-block">
+                      <span className="h-1.5 w-1.5 rounded-full bg-block" />
+                      {agent.status === "SUSPENDED" ? "Suspended" : "Revoked"}
+                    </span>
+                  ) : activePass ? (
                     <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-0.5 text-[11.5px] font-medium text-ink">
                       <span className="h-1.5 w-1.5 rounded-full bg-ink" />
                       Active
@@ -297,6 +335,8 @@ export function AgentsView({
           <ArrowRight className="h-3.5 w-3.5" />
         </button>
       </div>
+      </>
+      )}
     </section>
   );
 }
@@ -534,14 +574,14 @@ export function VaultView({
 
             return (
               <li key={svc.id}>
-                <div className="grid grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 px-5 py-4 md:grid-cols-[40px_168px_minmax(0,1fr)_104px_92px]">
+                <div className="grid grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 px-5 py-4 xl:grid-cols-[40px_168px_minmax(0,1fr)_104px_92px]">
                   {/* Logo */}
-                  <div className="order-1 flex h-10 w-10 items-center justify-center rounded-[10px] border border-line bg-surface md:order-none">
+                  <div className="order-1 flex h-10 w-10 items-center justify-center rounded-[10px] border border-line bg-surface xl:order-none">
                     <Icon className="h-[18px] w-[18px] text-ink" aria-hidden />
                   </div>
 
                   {/* Name + masked key */}
-                  <div className="order-2 min-w-0 md:order-none">
+                  <div className="order-2 min-w-0 xl:order-none">
                     <div className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">
                       {svc.name}
                     </div>
@@ -549,7 +589,7 @@ export function VaultView({
                   </div>
 
                   {/* Visas */}
-                  <div className="order-4 col-span-3 min-w-0 md:order-none md:col-span-1">
+                  <div className="order-4 col-span-3 min-w-0 xl:order-none xl:col-span-1">
                     <div className="text-[14px] leading-[1.45] text-ink">
                       <span className="text-muted">Visas:</span> {svc.visas}
                     </div>
@@ -558,7 +598,7 @@ export function VaultView({
 
                   {/* Status */}
                   <div
-                    className={`order-3 inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-medium md:order-none ${
+                    className={`order-3 inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-medium xl:order-none ${
                       connected ? "text-ink" : "text-ask-ink"
                     }`}
                   >
@@ -570,7 +610,7 @@ export function VaultView({
                   </div>
 
                   {/* Action */}
-                  <div className="order-5 col-span-3 md:order-none md:col-span-1 md:justify-self-end">
+                  <div className="order-5 col-span-3 xl:order-none xl:col-span-1 xl:justify-self-end">
                     <button
                       type="button"
                       onClick={() => (open ? closeForm() : openForm(svc.id))}

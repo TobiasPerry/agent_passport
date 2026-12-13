@@ -14,6 +14,7 @@ import type {
 import { AgentDetail } from "@/components/agents/AgentDetail";
 import { ApprovalsView } from "@/components/approvals/ApprovalsView";
 import { ConnectFlow } from "@/components/connect/ConnectFlow";
+import { SimpleConnect } from "@/components/connect/SimpleConnect";
 import { PassportBookletView } from "@/components/passports/PassportBookletView";
 import { PassportsView } from "@/components/passports/PassportsView";
 import { DemoBar } from "@/components/DemoBar";
@@ -27,6 +28,7 @@ import { PassportInspectorModal } from "@/components/PassportInspectorModal";
 import { PolicyEditorModal } from "@/components/PolicyEditorModal";
 import { TraceWaterfall } from "@/components/TraceWaterfall";
 import { AgentsView, VaultView } from "@/components/VaultAgentsPanel";
+import { RolesView } from "@/components/roles/RolesView";
 import { createEmptyMockState } from "@/lib/mockState";
 
 interface BannerMessage {
@@ -41,18 +43,17 @@ export default function MissionControlPage() {
   const [section, setSection] = useState<ShellSection>("passports");
   const [openAgentId, setOpenAgentId] = useState<string | null>(null);
   const [openPassportId, setOpenPassportId] = useState<string | null>(null);
-  const [developerMode, setDeveloperMode] = useState(true);
+  const [developerMode, setDeveloperMode] = useState(false);
   const [signedInPrincipal, setSignedInPrincipal] =
     useState<SignedInPrincipal | null>(null);
-  const [authRequired, setAuthRequired] = useState(false);
 
   useEffect(() => {
     fetch("/api/session", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { signed_in?: boolean; principal?: SignedInPrincipal | null } | null) => {
-        // The cookie is there (middleware checked) but the key/session may no longer be valid.
+        // The cookie is there (middleware checked) but the key may no longer be valid.
         if (data && !data.signed_in) {
-          setAuthRequired(true);
+          window.location.replace("/login?next=/app");
           return;
         }
         setSignedInPrincipal(data?.principal ?? null);
@@ -110,11 +111,21 @@ export default function MissionControlPage() {
         text,
         actionLabel: action?.label ?? (needsLogin ? "Sign in" : undefined),
         actionSection: action?.section,
-        actionHref: action?.href ?? (needsLogin ? "/login" : undefined),
+        actionHref: action?.href ?? (needsLogin ? "/login?next=/app" : undefined),
       });
     },
     []
   );
+
+  // Back from signing in to a vault system (OAuth): show the vault and what happened.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const outcome = params.get("vault");
+    if (!outcome) return;
+    setSection("vault");
+    showBanner(outcome === "connected" ? "info" : "error", params.get("detail") ?? "");
+    window.history.replaceState(null, "", window.location.pathname);
+  }, [showBanner]);
 
   useEffect(() => {
     if (!banner) return;
@@ -124,13 +135,8 @@ export default function MissionControlPage() {
 
   const refreshState = useCallback(async () => {
     const res = await fetch("/api/state", { cache: "no-store" });
-    if (res.status === 401) {
-      setAuthRequired(true);
-      return;
-    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const snapshot = (await res.json()) as SystemStateSnapshot;
-    setAuthRequired(false);
     setState(snapshot);
   }, []);
 
@@ -138,24 +144,14 @@ export default function MissionControlPage() {
   useEffect(() => {
     let mounted = true;
     let consecutiveFailures = 0;
-    let interval: ReturnType<typeof setInterval> | undefined;
 
     const loadState = async () => {
       try {
         const res = await fetch("/api/state", { cache: "no-store" });
-        if (res.status === 401) {
-          if (mounted) {
-            consecutiveFailures = 0;
-            setAuthRequired(true);
-            if (interval) clearInterval(interval);
-          }
-          return;
-        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const snapshot = (await res.json()) as SystemStateSnapshot;
         if (mounted) {
           consecutiveFailures = 0;
-          setAuthRequired(false);
           setState(snapshot);
         }
       } catch (err) {
@@ -170,10 +166,10 @@ export default function MissionControlPage() {
     };
 
     void loadState();
-    interval = setInterval(() => void loadState(), 1500);
+    const interval = setInterval(() => void loadState(), 1500);
     return () => {
       mounted = false;
-      if (interval) clearInterval(interval);
+      clearInterval(interval);
     };
   }, [showBanner]);
 
@@ -501,32 +497,6 @@ export default function MissionControlPage() {
   const topLevelAgentCount = state.agents.filter((a) => !a.is_sub_agent).length;
   const showDemoBar = developerMode && section !== "connect";
 
-  if (authRequired) {
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-canvas px-6 text-ink">
-        <div className="flex w-full max-w-[420px] flex-col gap-6 rounded-[16px] border border-line bg-canvas p-8">
-          <div className="flex flex-col gap-2">
-            <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">
-              Agent Passport · Mission Control
-            </span>
-            <h1 className="text-[28px] font-semibold leading-[1.15] tracking-[-0.03em]">
-              Sign in required
-            </h1>
-            <p className="text-[14px] leading-6 text-muted">
-              Mission Control protects live agent passports, vault settings, and audit traces behind human authentication.
-            </p>
-          </div>
-          <a
-            href="/login?next=/app"
-            className="flex h-[46px] items-center justify-center rounded-[10px] bg-ink px-5 text-[15px] font-semibold text-on-ink hover:bg-ink-2"
-          >
-            Sign in to Mission Control →
-          </a>
-        </div>
-      </main>
-    );
-  }
-
   return (
     <div className="min-h-screen bg-canvas text-ink">
       <Sidebar
@@ -663,6 +633,16 @@ export default function MissionControlPage() {
               onOpenConnectModal={() => navigate("connect")}
               onGoToPassports={() => navigate("passports")}
               onOpenAgent={openAgent}
+              rolesTab={
+                <RolesView
+                  roles={state.roles ?? []}
+                  agents={state.agents}
+                  catalog={state.catalog ?? []}
+                  upstreams={state.upstream_mcp_servers ?? []}
+                  onStateChange={setState}
+                  onNotify={showBanner}
+                />
+              }
             />
           )}
 
@@ -670,6 +650,7 @@ export default function MissionControlPage() {
             <AgentDetail
               agent={openAgentProfile}
               passports={state.passports}
+              roles={state.roles ?? []}
               revokingId={revokingId}
               onBack={() => navigate("agents")}
               onEditLimits={(agent) =>
@@ -678,6 +659,8 @@ export default function MissionControlPage() {
               onSaveHouseRules={handleSaveHouseRules}
               onFreeze={handleRevoke}
               onInspectPassport={(p) => setInspectedPassportId(p.passport_id)}
+              onStateChange={setState}
+              onNotify={showBanner}
             />
           )}
 
@@ -705,7 +688,11 @@ export default function MissionControlPage() {
             />
           )}
 
-          {section === "connect" && (
+          {section === "connect" && !developerMode && (
+            <SimpleConnect onCancel={() => navigate("passports")} onOpenCheckpoint={() => navigate("approvals")} />
+          )}
+
+          {section === "connect" && developerMode && (
             <ConnectFlow
               agents={state.agents}
               roles={state.roles ?? []}

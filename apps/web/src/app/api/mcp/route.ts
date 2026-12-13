@@ -4,6 +4,7 @@ import {
   listMcpToolsForPassport,
   verifyMcpBearerToken,
 } from "@agent-passport/core/auth/oauth";
+import { handleConnectionKeyMcp, isConnectionKey } from "@/lib/agentMcp";
 import { getRequestOrigin } from "@/lib/origin";
 
 export const runtime = "nodejs";
@@ -59,6 +60,9 @@ export async function POST(request: Request) {
       "Authentication required via MCP OAuth 2.1 + CIMD"
     );
   }
+
+  // An agent connected from Mission Control with a key: it asks for its passport over MCP.
+  if (isConnectionKey(match[1])) return handleConnectionKeyMcp(request, match[1]);
 
   const verified = verifyMcpBearerToken(match[1], resourceUri);
   if (!verified.ok) {

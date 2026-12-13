@@ -1,7 +1,8 @@
 "use client";
 
 // OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
-import { Activity, BookOpen, Bot, Check, Code2, Globe, Lock, LogIn, Plus } from "lucide-react";
+import Link from "next/link";
+import { Activity, BookOpen, Bot, Check, Code2, FileText, Globe, Lock, LogIn, Plus } from "lucide-react";
 
 export type ShellSection =
   | "passports"
@@ -17,6 +18,8 @@ export interface SignedInPrincipal {
   principal_id: string;
   display_name: string;
   role_ids: string[];
+  /** False when sign-in is off (your own machine): there is nobody to switch to. */
+  can_switch?: boolean;
 }
 
 interface SidebarProps {
@@ -31,12 +34,13 @@ interface SidebarProps {
   mockMode: boolean;
 }
 
-const NAV: { id: ShellSection; label: string; icon: typeof BookOpen }[] = [
+// `developer` items (roles, policy files, raw limits) only show with Developer mode on.
+const NAV: { id: ShellSection; label: string; icon: typeof BookOpen; developer?: boolean }[] = [
   { id: "passports", label: "Passports", icon: BookOpen },
   { id: "approvals", label: "Checkpoint", icon: Check },
-  { id: "agents", label: "Agents", icon: Bot },
-  { id: "vault", label: "Vault", icon: Lock },
   { id: "activity", label: "Travel log", icon: Activity },
+  { id: "vault", label: "Vault", icon: Lock },
+  { id: "agents", label: "Agents", icon: Bot, developer: true },
 ];
 
 function principalLabel(rootPrincipal: string) {
@@ -92,7 +96,7 @@ export function Sidebar({
       </button>
 
       <nav className="flex flex-col gap-0.5" aria-label="Main">
-        {NAV.map(({ id, label, icon: Icon }) => {
+        {NAV.filter((item) => developerMode || !item.developer).map(({ id, label, icon: Icon }) => {
           const isActive = navActive === id;
           const badge =
             id === "approvals" && pendingApprovals > 0 ? (
@@ -128,6 +132,13 @@ export function Sidebar({
             Mock mode
           </span>
         )}
+        <Link
+          href="/docs"
+          className="flex items-center gap-2.5 px-2.5 text-[13px] font-medium text-muted hover:text-ink"
+        >
+          <FileText className="h-4 w-4" strokeWidth={1.5} />
+          Documentation
+        </Link>
         <button
           type="button"
           onClick={onToggleDeveloperMode}
@@ -153,12 +164,16 @@ export function Sidebar({
               </span>
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-[13px] font-semibold">{who.name}</span>
-                <a
-                  href="/login"
-                  className="text-[12px] text-muted underline-offset-2 hover:text-ink hover:underline"
-                >
-                  Switch / Sign out
-                </a>
+                {signedInPrincipal.can_switch === false ? (
+                  <span className="text-[12px] text-muted">Owner of this vault</span>
+                ) : (
+                  <a
+                    href="/login"
+                    className="text-[12px] text-muted underline-offset-2 hover:text-ink hover:underline"
+                  >
+                    Switch / Sign out
+                  </a>
+                )}
               </span>
             </div>
           ) : (
@@ -189,12 +204,14 @@ export function MobileNav({
       <div className="flex items-center justify-between px-4 py-3">
         <span className="text-[15px] font-semibold">Agent Passport</span>
         <div className="flex items-center gap-2">
-          <a
-            href="/login"
-            className="flex h-8 items-center rounded-[8px] border border-line px-2.5 text-[12.5px] font-medium text-ink hover:bg-surface"
-          >
-            {signedInPrincipal ? signedInPrincipal.display_name.split(" ")[0] : "Sign in"}
-          </a>
+          {signedInPrincipal?.can_switch !== false && (
+            <a
+              href="/login"
+              className="flex h-8 items-center rounded-[8px] border border-line px-2.5 text-[12.5px] font-medium text-ink hover:bg-surface"
+            >
+              {signedInPrincipal ? signedInPrincipal.display_name.split(" ")[0] : "Sign in"}
+            </a>
+          )}
           <button
             type="button"
             onClick={() => onNavigate("connect")}
@@ -205,7 +222,7 @@ export function MobileNav({
         </div>
       </div>
       <div className="flex gap-1 overflow-x-auto px-3 pb-2">
-        {NAV.map(({ id, label }) => (
+        {NAV.filter((item) => !item.developer).map(({ id, label }) => (
           <button
             key={id}
             type="button"

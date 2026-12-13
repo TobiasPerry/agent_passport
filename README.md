@@ -77,6 +77,45 @@ npm run dev
 
 ---
 
+## Your own database
+
+The authority keeps everything (agents, passports, vault keys, OAuth tokens, the audit log) behind a
+two-function storage contract, so it runs on whatever you already host:
+
+```ts
+import { createAgentPassport, postgresStorage } from "@agent-passport/core/storage";
+import { Pool } from "pg";
+
+await createAgentPassport({
+  storage: postgresStorage(new Pool({ connectionString: process.env.DATABASE_URL })),
+  encryptionKey: process.env.VAULT_KEY, // encrypts every value before it reaches the database
+});
+```
+
+Built in: `postgresStorage(client)`, `fileStorage(dir)`, `memoryStorage()`. Anything else is an object
+with `get(key)` and `set(key, value)`:
+
+```ts
+const redis: PassportStorage = {
+  get: (key) => client.get(`passport:${key}`),
+  set: async (key, value) => void (await client.set(`passport:${key}`, value)),
+};
+```
+
+Call `createAgentPassport` once at start-up, before serving requests (the web app does it in
+`apps/web/src/instrumentation.ts`, configured by `DATABASE_URL` / `VAULT_KEY`). State is loaded once and
+written back as it changes; one running instance per database.
+
+## What the vault holds
+
+- **Built-in keys**: GitHub, Slack, Linear, Vercel, payments.
+- **Any API key**: a name, a base address and the key. Agents get one tool, `<name>__request`; the vault
+  adds the key to each call a passport allows, and the key can only travel to that address.
+- **Any MCP server**, with a key or token, or with **OAuth sign-in**: the vault registers itself as a
+  client, you approve once in the browser, and it keeps and renews the tokens.
+
+Agents never see any of these. They ask for a passport; a person grants it; calls go through the vault.
+
 ## Team Ownership & Contracts
 
 Each developer has one self-contained spec file with their **End Goal**, **Owned Files**, **Exact Contract**, and **Verification Checklist**:
