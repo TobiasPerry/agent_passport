@@ -67,6 +67,17 @@ function humanHeadline(trace: TraceEvent): string {
   if (trace.event_type === "REVOKE") {
     return `${agent} passport frozen`;
   }
+  if (trace.event_type === "AUTH_DENIED") {
+    return trace.agent_id === "authority"
+      ? `Blocked: ${trace.actor_id ? "not allowed for this person" : "nobody signed in"}`
+      : `Blocked: someone claiming to be ${agent}`;
+  }
+  if (trace.event_type === "CONFIG_CHANGE") {
+    return trace.deterministic.reasons[0] ?? "Settings changed";
+  }
+  if (trace.event_type === "MINT" && trace.status === "PENDING_APPROVAL") {
+    return `${agent} asked for a passport that can spend ${amount}`;
+  }
   if (trace.event_type === "MINT") {
     return trace.status === "BLOCKED"
       ? `Blocked pass request for ${agent}`
@@ -76,6 +87,9 @@ function humanHeadline(trace: TraceEvent): string {
     return trace.status === "BLOCKED"
       ? `Blocked helper pass escalation`
       : `Issued narrowed helper pass`;
+  }
+  if (trace.event_type === "APPROVE" && trace.status === "PENDING_APPROVAL") {
+    return `One approval for ${agent}, waiting for another`;
   }
   if (trace.event_type === "APPROVE") {
     return trace.status === "APPROVED"

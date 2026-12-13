@@ -22,12 +22,15 @@ import type {
   UpstreamMcpTool,
   VaultUpdateInput,
 } from "@agent-passport/contracts";
-import { generateAgentKeypair } from "./crypto/passport";
+import { isStrictSubset } from "./crypto/attenuation";
+import { canonicalJson, generateAgentKeypair } from "./crypto/passport";
 import { CATALOG } from "./catalog";
+import { sealEvent } from "./crypto/audit";
 import {
   composeRolePermissions,
   EMPTY_CAPABILITY_SCOPE,
   getAgentRoleIds,
+  ownRoleId,
 } from "./auth/roles";
 
 // ============================================================================
@@ -136,6 +139,8 @@ interface InternalStore {
   approvalVotes: Map<string, Set<string>>;
   traces: TraceEvent[];
   pendingApprovals: Map<string, ExecutionRequest>;
+  pendingPassports: Map<string, PendingPassport>;
+  requestTexts: Map<string, string>;
   vault: {
     github_token: string;
     github_default_repo: string;
@@ -577,8 +582,8 @@ function createEmptyOAuthStore(): OAuthRuntimeStore {
 function createInitialStore(preserveToken?: string): InternalStore {
   const rootKeys = generateAgentKeypair();
   const museKeys = keypairFromEnv("MUSE_PRIVKEY") ?? generateAgentKeypair();
-  const grokKeys = generateAgentKeypair();
-  const duetKeys = generateAgentKeypair();
+  const grokKeys = keypairFromEnv("GROK_PRIVKEY") ?? generateAgentKeypair();
+  const duetKeys = keypairFromEnv("DUET_PRIVKEY") ?? generateAgentKeypair();
 
   const defaultRepo =
     process.env.GITHUB_DEFAULT_REPO || "TobiasPerry/agent_passport";
@@ -651,6 +656,8 @@ function createInitialStore(preserveToken?: string): InternalStore {
     approvalVotes: new Map(),
     traces: [],
     pendingApprovals: new Map(),
+    pendingPassports: new Map(),
+    requestTexts: new Map(),
     vault: {
       github_token: preserveToken ?? process.env.GITHUB_TOKEN ?? "",
       github_default_repo: defaultRepo,
@@ -677,6 +684,8 @@ function getStore(): InternalStore {
   if (!s.denialStrikes) s.denialStrikes = new Map();
   if (!s.actionJournal) s.actionJournal = [];
   if (!s.approvalVotes) s.approvalVotes = new Map();
+  if (!s.requestTexts) s.requestTexts = new Map();
+  if (!s.pendingPassports) s.pendingPassports = new Map();
   return s;
 }
 
@@ -850,7 +859,7 @@ export function getStateSnapshot(): SystemStateSnapshot {
       projectPassportForSnapshot(p, now)
     ),
     traces: [...s.traces],
-    pending_approval_trace_ids: Array.from(s.pendingApprovals.keys()),
+    pending_approval_trace_ids: [...s.pendingApprovals.keys(), ...s.pendingPassports.keys()],
     roles: Array.from(s.roles.values()),
     humans: Array.from(s.humans.values()),
     connected_cimd_clients: Array.from(s.connectedCimdClients.values()),
@@ -1194,6 +1203,59 @@ export function assignAgentRoles(
   return { ok: true, agent, effective };
 }
 
+/**
+ * A person edits one agent's limits. They are kept with its role, which is what gets enforced:
+ * narrower limits sit on top of the role, and wider ones give the agent its own version of it,
+ * so other agents that share the role don't change. Fields left out keep their current value.
+ */
+export function setAgentLimits(agentId: string, limits: Partial<CapabilityScope>): void {
+  const s = getStore();
+  const agent = s.agents.get(agentId);
+  if (!agent) return;
+  const roleIds = getAgentRoleIds(agent);
+  const grants = roleIds.filter((id) => (s.roles.get(id)?.mode ?? "grant") === "grant");
+  const role = s.roles.get(grants[0] ?? "");
+  if (!role) {
+    agent.ceiling_scope = { ...agent.ceiling_scope, ...limits };
+    return;
+  }
+  const current = composeRolePermissions({
+    principalId: agentId,
+    principalType: agent.is_sub_agent ? "sub_agent" : "agent",
+    roleIds: grants,
+    rolesRegistry: s.roles,
+  });
+  const granted = current.ceiling_scope;
+  const wanted: CapabilityScope = { ...granted, ...limits };
+
+  if (isStrictSubset(wanted, granted).ok) {
+    const changed = (Object.keys(wanted) as (keyof CapabilityScope)[]).filter(
+      (k) => canonicalJson(wanted[k]) !== canonicalJson(granted[k])
+    );
+    agent.ceiling_override = changed.length
+      ? Object.fromEntries(changed.map((k) => [k, wanted[k]]))
+      : undefined;
+  } else {
+    const own = ownRoleId(role.role_id, agentId);
+    agent.ceiling_override = undefined;
+    agent.role_id = own;
+    agent.role_ids = [own, ...roleIds.filter((id) => !grants.includes(id))];
+    upsertRole({
+      ...role,
+      role_id: own,
+      display_name: own === role.role_id ? role.display_name : `${role.display_name} (${agent.display_name})`,
+      ceiling_scope: wanted,
+      capabilities: current.capabilities, // of all its roles, since this one replaces them
+      allowed_child_roles: current.allowed_child_roles,
+      max_ttl_seconds: current.max_ttl_seconds,
+      max_delegation_depth: wanted.max_delegation_depth ?? current.max_delegation_depth,
+      is_custom: true,
+    });
+  }
+  syncAgentFromRoles(agent, s.roles);
+  agent.policy_version = (agent.policy_version ?? 1) + 1;
+}
+
 export function attachRoleToAgent(agentId: string, roleId: string) {
   return assignAgentRoles(agentId, { attach: [roleId] });
 }
@@ -1473,8 +1535,43 @@ export function isChainActive(passport: AgentPassport): {
   return { active: true, status: "ACTIVE" };
 }
 
-export function appendTrace(trace: TraceEvent): void {
-  getStore().traces.unshift(trace);
+/**
+ * Signs the event and links it to the one before. `requestText` is exactly what was asked: it is
+ * kept out of the public snapshot, since it can hold whatever the agent tried to send.
+ * ponytail: the log lives in memory and grows until a restart. Move it to a database to keep it.
+ */
+export function appendTrace(trace: TraceEvent, requestText?: string): void {
+  const s = getStore();
+  Object.assign(trace, sealEvent(trace, s.traces[0], s.root.privkey));
+  s.traces.unshift(trace);
+  if (requestText) s.requestTexts.set(trace.trace_id, requestText);
+}
+
+export function getRequestText(traceId: string): string | undefined {
+  return getStore().requestTexts.get(traceId);
+}
+
+/** A passport the Chief would issue, waiting for a person because it can spend. */
+export interface PendingPassport {
+  agent_id: string;
+  task: string;
+  scope: CapabilityScope;
+  ttl_seconds: number;
+  reasoning: string;
+}
+
+export function savePendingPassport(traceId: string, draft: PendingPassport): void {
+  getStore().pendingPassports.set(traceId, draft);
+}
+
+export function getPendingPassport(traceId: string): PendingPassport | undefined {
+  return getStore().pendingPassports.get(traceId);
+}
+
+export function dropPendingPassport(traceId: string): void {
+  const s = getStore();
+  s.pendingPassports.delete(traceId);
+  s.approvalVotes.delete(traceId);
 }
 
 export function savePendingApproval(
@@ -1734,10 +1831,7 @@ export function updateVaultConfig(input: VaultUpdateInput): SystemStateSnapshot 
     s.vault.mock_mode = input.mock_mode;
   }
   if (input.update_ceiling) {
-    const agent = s.agents.get(input.update_ceiling.agent_id);
-    if (agent) {
-      agent.ceiling_scope = input.update_ceiling.ceiling_scope;
-    }
+    setAgentLimits(input.update_ceiling.agent_id, input.update_ceiling.ceiling_scope);
   }
   return getStateSnapshot();
 }

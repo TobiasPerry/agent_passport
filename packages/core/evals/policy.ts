@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { AgentPassport, CapabilityScope, ExecutionRequest } from "@agent-passport/contracts";
 import { delegateSubPassport } from "../src/chief/issuance";
 import { resolveApprovalDecision, verifyAndExecute } from "../src/chief/runtime";
-import { signExecutionRequest, signPassport } from "../src/crypto/passport";
+import { signExecutionRequest, signPassport, signRequest } from "../src/crypto/passport";
 import { evaluateDeterministicPolicy } from "../src/policy/enforce";
 import {
   getPassport, getPassportUsage, getRootKeys, getStateSnapshot, getStoredAgent, revokePassport, savePassport,
@@ -140,14 +140,15 @@ const balance = () => getStateSnapshot().vault.pagos_balance_cents;
 {
   const p = passport({ max_calls: 5, max_delegation_depth: 1 });
   const ask = (scope: Partial<CapabilityScope>) =>
-    delegateSubPassport({ parent_passport_id: p.passport_id, sub_agent_id: `h_${randomUUID()}`, task: "Open an issue", requested_scope: { actions: ["github:create_issue"], ...scope } });
+    delegateSubPassport(signRequest({ parent_passport_id: p.passport_id, sub_agent_id: `h_${randomUUID()}`, task: "Open an issue", requested_scope: { actions: ["github:create_issue"], ...scope } }, muse.privkey));
   const child = await ask({});
   assert.ok(child.ok, child.ok ? "" : child.error);
   assert.equal(child.passport.scope.max_calls, 5);
   assert.equal(child.passport.scope.max_delegation_depth, 0);
   assert.equal((await ask({ max_calls: 50 })).ok, false);
-  const grandchild = await delegateSubPassport({ parent_passport_id: child.passport.passport_id, sub_agent_id: "h_deep", task: "Open an issue", requested_scope: { actions: ["github:create_issue"] } });
+  const grandchild = await delegateSubPassport(signRequest({ parent_passport_id: child.passport.passport_id, sub_agent_id: "h_deep", task: "Open an issue", requested_scope: { actions: ["github:create_issue"] } }, getStoredAgent(child.passport.subject_agent_id)!.privkey));
   assert.equal(grandchild.ok, false);
+  assert.equal(grandchild.trace.event_type, "DELEGATE"); // refused by the rules, not for a bad signature
 }
 
 // the kill switch undoes what the passport did

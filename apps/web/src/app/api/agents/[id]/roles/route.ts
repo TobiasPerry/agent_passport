@@ -14,6 +14,8 @@ import {
   getStateSnapshot,
   getStoredAgent,
 } from "@agent-passport/core/store";
+import { asPerson } from "@agent-passport/core/auth/identify";
+import { requireHuman } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -52,6 +54,9 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   const t0 = performance.now();
+  const person = requireHuman(request, "agent:manage");
+  if (person instanceof NextResponse) return person;
+
   const { id } = await context.params;
 
   let body: unknown;
@@ -93,6 +98,7 @@ export async function PATCH(
     trace_id: `tr_role_${crypto.randomBytes(6).toString("hex")}`,
     timestamp: Date.now(),
     event_type: "ROLE_CHANGE",
+    ...asPerson(person.principal_id),
     agent_id: publicAgent.agent_id,
     passport_id: `agent:${publicAgent.agent_id}`,
     action: "agent:assign_roles",

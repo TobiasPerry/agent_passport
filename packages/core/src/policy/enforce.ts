@@ -19,7 +19,7 @@ import {
   isChainActive,
   recordDenialStrike,
 } from "../store";
-import { composeRolePermissions, getAgentRoleIds } from "../auth/roles";
+import { composeRolePermissions, getAgentRoleIds, ownRoleId } from "../auth/roles";
 
 // ============================================================================
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
@@ -344,7 +344,10 @@ export function evaluateDeterministicPolicy(
 
       // Verify stamped roles at mint time have not been detached, deactivated, or version-revoked
       for (const stampedRoleId of stampedRoles) {
-        if (!assignedRoleIds.includes(stampedRoleId)) {
+        if (
+          !assignedRoleIds.includes(stampedRoleId) &&
+          !assignedRoleIds.includes(ownRoleId(stampedRoleId, agent.agent_id))
+        ) {
           denyReasons.push(
             `Role '${stampedRoleId}' was removed from agent '${agent.agent_id}' (invalidating '${node.passport_id}')`
           );
@@ -496,10 +499,7 @@ export function evaluateDeterministicPolicy(
     denyReasons.push(`Invalid amount_cents '${amount}'`);
   }
 
-  const catalog =
-    req.provider === "mcp"
-      ? { deny: [] as string[], malformed: [] as string[], human: [] as string[] }
-      : catalogCheck(req);
+  const catalog = catalogCheck(req);
   denyReasons.push(...catalog.deny);
   escalateReasons.push(...catalog.human);
 

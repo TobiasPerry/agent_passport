@@ -1,5 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { requestAgentPassport } from "../src/chief/issuance";
+import { signRequest } from "../src/crypto/passport";
+import { getPendingPassport, getStoredAgent } from "../src/store";
 
 // Does a plain-English task get exactly the permissions it needs? Uses Jev when a key is set.
 try {
@@ -57,8 +59,8 @@ const tasks: [string, string[], string[], number][] = [
 const same = (a: string[], b: string[]) => [...a].sort().join() === [...b].sort().join();
 let wrong = 0;
 for (const [task, actions, merchants, cents] of tasks) {
-  const r = await requestAgentPassport({ agent_id: "muse", task });
-  const s = r.ok ? r.passport.scope : undefined;
+  const r = await requestAgentPassport(signRequest({ agent_id: "muse", task }, getStoredAgent("muse")!.privkey));
+  const s = r.ok ? r.passport.scope : getPendingPassport(r.trace.trace_id)?.scope; // spending ones wait for a person
   const ok = s
     ? same(s.actions, actions) &&
       same(s.allowed_resources.filter((x) => !x.includes("/") && !x.includes(":")), merchants) &&

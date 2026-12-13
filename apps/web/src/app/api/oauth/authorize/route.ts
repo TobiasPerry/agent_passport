@@ -7,6 +7,7 @@ import {
   getPendingAuthorizationRequest,
 } from "@agent-passport/core/auth/oauth";
 import { getOAuthStore } from "@agent-passport/core/store";
+import { logChange, requireHuman } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -90,8 +91,10 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      // Production auth hook: replace default principal with verified session user
+      const person = requireHuman(request, "agent:manage");
+      if (person instanceof NextResponse) return person;
       const result = approveAuthorizationRequest({
+        principal_id: person.principal_id,
         request_id: parsed.data.request_id,
         role_id: parsed.data.role_id,
         mandate_intent: parsed.data.mandate_intent,
@@ -107,6 +110,8 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
+      const person = requireHuman(request, "agent:manage");
+      if (person instanceof NextResponse) return person;
       const pending = getPendingAuthorizationRequest(parsed.data.request_id);
       if (!pending) {
         return NextResponse.json(
@@ -118,6 +123,7 @@ export async function POST(request: Request) {
         );
       }
       getOAuthStore().pendingRequests.delete(pending.request_id);
+      logChange(person, "oauth:refuse_agent", pending.client_id, `Refused to connect '${pending.client_name}' (${pending.client_domain})`);
       return NextResponse.json({
         redirect_url: buildDenyRedirectUrl(pending),
       });

@@ -12,6 +12,8 @@ import {
   listRoles,
   upsertRole,
 } from "@agent-passport/core/store";
+import { asPerson } from "@agent-passport/core/auth/identify";
+import { requireHuman } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,6 +24,9 @@ export async function GET() {
 
 export async function POST(request: Request) {
   const t0 = performance.now();
+  const person = requireHuman(request, "role:manage");
+  if (person instanceof NextResponse) return person;
+
   let body: unknown;
   try {
     body = await request.json();
@@ -54,6 +59,7 @@ export async function POST(request: Request) {
     trace_id: `tr_role_${crypto.randomBytes(6).toString("hex")}`,
     timestamp: Date.now(),
     event_type: "ROLE_CHANGE",
+    ...asPerson(person.principal_id),
     agent_id: "authority",
     passport_id: `role:${role.role_id}`,
     action: "role:upsert",

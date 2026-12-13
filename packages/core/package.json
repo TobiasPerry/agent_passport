@@ -9,9 +9,11 @@
     ".": "./src/index.ts",
     "./catalog": "./src/catalog.ts",
     "./crypto/passport": "./src/crypto/passport.ts",
+    "./crypto/audit": "./src/crypto/audit.ts",
     "./crypto/attenuation": "./src/crypto/attenuation.ts",
     "./auth/cimd": "./src/auth/cimd.ts",
     "./auth/oauth": "./src/auth/oauth.ts",
+    "./auth/identify": "./src/auth/identify.ts",
     "./auth/roles": "./src/auth/roles.ts",
     "./auth/authorize": "./src/auth/authorize.ts",
     "./policy/enforce": "./src/policy/enforce.ts",
@@ -28,7 +30,8 @@
     "eval:judge": "tsx evals/run.ts",
     "eval:scopes": "tsx evals/scopes.ts",
     "check:vault": "tsx evals/vault.ts",
-    "check:policy": "tsx evals/policy.ts"
+    "check:policy": "tsx evals/policy.ts",
+    "check:audit": "tsx evals/audit.ts"
   },
   "dependencies": {
     "@agent-passport/contracts": "*",

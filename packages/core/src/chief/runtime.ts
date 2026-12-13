@@ -14,6 +14,9 @@ import {
   savePendingApproval,
 } from "../store";
 import { executeVaultAction } from "../vault/connectors";
+import { asPerson, identifyAgent, type Who } from "../auth/identify";
+import { signedText } from "../crypto/passport";
+import { decidePassport } from "./issuance";
 import { judgeAction } from "./judge";
 
 // ============================================================================
@@ -45,7 +48,7 @@ function record(
     deterministic,
     ...extra,
   };
-  appendTrace(trace);
+  appendTrace(trace, signedText(req));
   return trace;
 }
 
@@ -82,18 +85,27 @@ async function callVault(req: ExecutionRequest, policy: DeterministicPolicyResul
   }
 }
 
+/**
+ * The only way to run an action. `oauthAgent` is set for agents that came through MCP: they proved
+ * who they are when they signed in, so there is no signature to check. Nothing else changes for them.
+ */
 export async function verifyAndExecute(
-  req: ExecutionRequest
+  req: ExecutionRequest,
+  oauthAgent?: Who
 ): Promise<{
   httpStatus: 200 | 403;
   trace: TraceEvent;
   execution?: ExecutionResult;
 }> {
   const p = req.passport;
-  const policy = evaluateDeterministicPolicy(req, { contextIsJudged: true });
+  const { verified, who } = oauthAgent
+    ? { verified: true, who: oauthAgent }
+    : identifyAgent(p.subject_agent_id, req);
+  const policy = evaluateDeterministicPolicy(req, { contextIsJudged: true, skipRequestSignature: !!oauthAgent });
   const deterministic = { verdict: policy.verdict, reasons: policy.reasons, latency_ms: policy.latency_ms };
   if (policy.verdict === "DENY") {
-    const trace = record(req, policy.auto_quarantined ? "QUARANTINE" : "EXECUTE", "BLOCKED", deterministic);
+    const event = !verified ? "AUTH_DENIED" : policy.auto_quarantined ? "QUARANTINE" : "EXECUTE";
+    const trace = record(req, event, "BLOCKED", deterministic, who);
     return { httpStatus: 403, trace };
   }
 
@@ -116,17 +128,18 @@ export async function verifyAndExecute(
     if (semantic.injection_detected) {
       quarantinePassport(p.passport_id, semantic.explanation);
       const trace = record(req, "QUARANTINE", "BLOCKED", deterministic, {
+        ...who,
         semantic,
         result_preview: "Passport quarantined: prompt injection detected",
       });
       return { httpStatus: 403, trace };
     }
-    const trace = record(req, "EXECUTE", "BLOCKED", deterministic, { semantic });
+    const trace = record(req, "EXECUTE", "BLOCKED", deterministic, { ...who, semantic });
     return { httpStatus: 403, trace };
   }
 
   if (final === "ESCALATE") {
-    const trace = record(req, "EXECUTE", "PENDING_APPROVAL", deterministic, { semantic });
+    const trace = record(req, "EXECUTE", "PENDING_APPROVAL", deterministic, { ...who, semantic });
     savePendingApproval(trace.trace_id, req);
     return { httpStatus: 200, trace };
   }
@@ -142,13 +155,14 @@ export async function verifyAndExecute(
         reasons: [stillActive.reason ?? `Passport is ${stillActive.status}`, "Revoked during judging"],
         latency_ms: deterministic.latency_ms,
       },
-      { semantic }
+      { ...who, semantic }
     );
     return { httpStatus: 403, trace };
   }
 
   const execution = await run(req, policy);
   const trace = record(req, "EXECUTE", execution.ok ? "APPROVED" : "BLOCKED", deterministic, {
+    ...who,
     semantic,
     result_preview: execution.summary,
     external_url: execution.external_url,
@@ -168,6 +182,10 @@ export async function resolveApprovalDecision(
     latency_ms: performance.now() - t0,
   });
 
+  const passport = decidePassport(traceId, decision, approverId);
+  if (passport) return { trace: passport };
+
+  const answer = { ref_trace_id: traceId, ...asPerson(approverId) };
   const req = getPendingApproval(traceId);
   if (!req) {
     const trace: TraceEvent = {
@@ -178,6 +196,7 @@ export async function resolveApprovalDecision(
       passport_id: "unknown",
       status: "BLOCKED",
       deterministic: det("DENY", `No pending approval found for trace '${traceId}'`),
+      ...answer,
     };
     appendTrace(trace);
     return { trace };
@@ -185,19 +204,20 @@ export async function resolveApprovalDecision(
 
   if (decision === "REJECT") {
     popPendingApproval(traceId);
-    return { trace: record(req, "APPROVE", "BLOCKED", det("DENY", `Human rejected pending trace '${traceId}'`)) };
+    return { trace: record(req, "APPROVE", "BLOCKED", det("DENY", `Refused by ${approverId}`), answer) };
   }
 
-  // Time has passed since the request arrived, so every fixed rule must still hold.
-  const policy = evaluateDeterministicPolicy(req, { recheck: true });
+  // Time has passed since the request arrived, so every fixed rule must still hold. The sender was
+  // already checked then, and an MCP request has no signature to check again.
+  const policy = evaluateDeterministicPolicy(req, { recheck: true, skipRequestSignature: true });
   if (policy.verdict === "DENY") {
     popPendingApproval(traceId);
-    return { trace: record(req, "APPROVE", "BLOCKED", det("DENY", policy.reasons.join("; "))) };
+    return { trace: record(req, "APPROVE", "BLOCKED", det("DENY", policy.reasons.join("; ")), answer) };
   }
   const vote = recordApprovalVote(traceId, approverId, policy.required_approvals);
   if (!vote.quorum_met) {
     const why = `Approved by ${vote.approved_count} of ${vote.required} (${vote.approvers.join(", ")}) for trace '${traceId}'`;
-    return { trace: record(req, "APPROVE", "PENDING_APPROVAL", det("ESCALATE", why)) };
+    return { trace: record(req, "APPROVE", "PENDING_APPROVAL", det("ESCALATE", why), answer) };
   }
   popPendingApproval(traceId); // before executing, so a second click can't run it twice
 
@@ -206,8 +226,8 @@ export async function resolveApprovalDecision(
     req,
     "APPROVE",
     execution.ok ? "APPROVED" : "BLOCKED",
-    det(execution.ok ? "ALLOW" : "DENY", `Human approved pending trace '${traceId}'`),
-    { result_preview: execution.summary, external_url: execution.external_url }
+    det(execution.ok ? "ALLOW" : "DENY", `Approved by ${vote.approvers.join(" and ")}`),
+    { ...answer, result_preview: execution.summary, external_url: execution.external_url }
   );
   return { trace, execution };
 }

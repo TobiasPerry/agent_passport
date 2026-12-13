@@ -5,7 +5,7 @@
  * Usage:
  *   node examples/passport-cli.mjs export [out.passport]
  *   node examples/passport-cli.mjs diff <file.passport>
- *   node examples/passport-cli.mjs sync <file.passport> [--yes]
+ *   node examples/passport-cli.mjs sync <file.passport> [--yes]   (diff and sync need HUMAN_KEY)
  *   node examples/passport-cli.mjs verify <file.passport.signed.json>
  */
 
@@ -59,7 +59,10 @@ async function main() {
 
     const res = await fetch(`${AUTHORITY_URL}/api/policy/passport-file`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.HUMAN_KEY ?? ""}`,
+      },
       body: JSON.stringify({
         content,
         dry_run: dryRun,

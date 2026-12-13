@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { RegisterUpstreamMcpInputSchema } from "@agent-passport/contracts";
 import { listUpstreamMcpServers } from "@agent-passport/core/store";
 import { registerUpstreamMcpServer } from "@agent-passport/core/vault/mcp-upstream";
+import { logChange, requireHuman } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,6 +14,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const person = requireHuman(request, "vault:manage");
+  if (person instanceof NextResponse) return person;
+
   let body: unknown;
   try {
     body = await request.json();
@@ -38,6 +42,7 @@ export async function POST(request: Request) {
     const { summary, discovery_error } = await registerUpstreamMcpServer(
       parsed.data
     );
+    logChange(person, "vault:add_mcp_server", summary.upstream_id, `Connected MCP server '${summary.upstream_id}' (${summary.domain})`);
     return NextResponse.json({
       upstream: summary,
       ...(discovery_error ? { discovery_error } : {}),

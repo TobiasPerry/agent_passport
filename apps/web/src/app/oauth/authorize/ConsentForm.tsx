@@ -31,9 +31,7 @@ export function ConsentForm({
       ? defaultRoleId
       : roles[0]?.role_id ?? "observer"
   );
-  const [mandateIntent, setMandateIntent] = useState(
-    `Authorize ${clientName} (${clientDomain}) via MCP OAuth 2.1 + CIMD`
-  );
+  const [mandateIntent, setMandateIntent] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -149,15 +147,19 @@ export function ConsentForm({
 
       <div className="space-y-2">
         <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400">
-          Signed Mandate Intent
+          What is this agent for?
         </label>
         <input
           type="text"
+          placeholder={selectedRole?.description}
           value={mandateIntent}
           onChange={(e) => setMandateIntent(e.target.value)}
           disabled={submitting}
           className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
         />
+        <p className="text-xs text-zinc-400">
+          Anything it does outside this is blocked or sent to you. Leave it empty to use the role&apos;s description.
+        </p>
       </div>
 
       {error && (

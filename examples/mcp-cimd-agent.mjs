@@ -3,7 +3,7 @@
  *
  * Run with:
  *   CIMD_ALLOW_LOCALHOST=true npm run dev
- *   node examples/mcp-cimd-agent.mjs
+ *   HUMAN_KEY=<your key> node examples/mcp-cimd-agent.mjs
  */
 
 import crypto from "node:crypto";
@@ -13,6 +13,9 @@ const AUTHORITY_URL = (
   process.env.PASSPORT_AUTHORITY_URL || "http://localhost:3000"
 ).replace(/\/$/, "");
 const MCP_URL = `${AUTHORITY_URL}/api/mcp`;
+
+// Approving and revoking need a person. Their key is in HUMAN_KEYS on the server.
+const HUMAN = { Authorization: `Bearer ${process.env.HUMAN_KEY ?? ""}` };
 
 // 1. Spin up a tiny local CIMD host for an external AI agent with its own Ed25519 keypair
 const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
@@ -140,12 +143,12 @@ async function main() {
     console.log(`\n[4] Simulating Principal Consent approval (role: bug_triager)...`);
     const approveRes = await fetch(`${AUTHORITY_URL}/api/oauth/authorize`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...HUMAN },
       body: JSON.stringify({
         action: "approve",
         request_id: pending.request_id,
         role_id: "bug_triager",
-        mandate_intent: "File bug reports on TobiasPerry/agent_passport ($0 spend)",
+        mandate_intent: "File bug reports on TobiasPerry/agent_passport",
       }),
     });
     const approved = await approveRes.json();
@@ -217,7 +220,7 @@ async function main() {
     console.log(`\n[9] Pulling Kill Switch on Passport ${tokenData.passport_id}...`);
     await fetch(`${AUTHORITY_URL}/api/passports/${tokenData.passport_id}/revoke`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...HUMAN },
       body: JSON.stringify({ reason: "CIMD kill-switch test" }),
     });
     const afterRevoke = await mcpCall("tools/list", {});

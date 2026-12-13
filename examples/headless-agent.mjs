@@ -10,12 +10,12 @@
  * Run while `npm run dev` is running:
  *   node examples/headless-agent.mjs
  */
-import { createPrivateKey, sign } from "node:crypto";
+import { createPrivateKey, randomUUID, sign } from "node:crypto";
 
 const AUTHORITY_URL = (process.env.PASSPORT_AUTHORITY_URL || "http://localhost:3000").replace(/\/$/, "");
 const REPO = "TobiasPerry/agent_passport";
 
-// Must match signExecutionRequest in packages/core/src/crypto/passport.ts:
+// Must match signRequest in packages/core/src/crypto/passport.ts:
 // canonical JSON (sorted keys, undefined dropped) without request_signature
 // and without any passport `status` (every level of parent_passport).
 function canonical(v) {
@@ -37,10 +37,11 @@ function stripStatus(p) {
 }
 
 function signRequest(payload, privkeyB64) {
-  const { request_signature, ...rest } = payload;
-  const signed = { ...rest, passport: stripStatus(rest.passport) };
+  // A fresh nonce and time, so nobody who copies this request can send it again.
+  const request = { ...payload, nonce: randomUUID(), request_timestamp: Date.now() };
   const key = createPrivateKey({ key: Buffer.from(privkeyB64, "base64"), format: "der", type: "pkcs8" });
-  return sign(null, Buffer.from(canonical(signed)), key).toString("base64");
+  const text = canonical({ ...request, passport: stripStatus(request.passport) });
+  return { ...request, request_signature: sign(null, Buffer.from(text), key).toString("base64") };
 }
 
 async function post(path, body) {
@@ -55,22 +56,10 @@ async function post(path, body) {
 async function main() {
   console.log(`Connecting headless agent 'muse' to ${AUTHORITY_URL}...`);
 
-  const { res: reqRes, data: reqData } = await post("/api/passports/request", {
-    agent_id: "muse",
-    task: `Create a bug report issue in ${REPO}`,
-    ttl_seconds: 600,
-  });
-  if (!reqRes.ok) {
-    console.error(`Passport request failed (${reqRes.status}):`, reqData.error ?? reqData);
-    process.exit(1);
-  }
-  const { passport } = reqData;
-  console.log(`1) Passport ${passport.passport_id} scope:`, JSON.stringify(passport.scope));
-
   const privkey = process.env.MUSE_PRIVKEY;
   if (!privkey) {
     console.log(
-      "\nMUSE_PRIVKEY is not set, stopping before execution.\n" +
+      "\nMUSE_PRIVKEY is not set, and every request has to be signed.\n" +
         "Generate one with:\n" +
         `  node -e "const {generateKeyPairSync:g}=require('node:crypto');const k=g('ed25519');` +
         `console.log('priv',k.privateKey.export({format:'der',type:'pkcs8'}).toString('base64'));` +
@@ -80,6 +69,17 @@ async function main() {
     );
     return;
   }
+
+  const { res: reqRes, data: reqData } = await post(
+    "/api/passports/request",
+    signRequest({ agent_id: "muse", task: `Create a bug report issue in ${REPO}`, ttl_seconds: 600 }, privkey)
+  );
+  if (!reqRes.ok) {
+    console.error(`Passport request failed (${reqRes.status}):`, reqData.error ?? reqData);
+    process.exit(1);
+  }
+  const { passport } = reqData;
+  console.log(`1) Passport ${passport.passport_id} scope:`, JSON.stringify(passport.scope));
 
   const payload = JSON.parse(
     JSON.stringify({
@@ -93,9 +93,8 @@ async function main() {
       },
     })
   );
-  payload.request_signature = signRequest(payload, privkey);
 
-  const { res, data } = await post("/api/execute", payload);
+  const { res, data } = await post("/api/execute", signRequest(payload, privkey));
   if (!data.trace) {
     console.error(`Execute failed (${res.status}):`, data.error ?? data);
     process.exit(1);

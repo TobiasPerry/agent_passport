@@ -49,6 +49,12 @@ export function getAgentRoleIds(
   return unique(ids);
 }
 
+/** One agent's own version of a role, made when a person gives it more than the shared role. */
+export function ownRoleId(roleId: string, agentId: string): string {
+  const suffix = `--${agentId.replace(/[^A-Za-z0-9_-]/g, "-")}`;
+  return roleId.endsWith(suffix) ? roleId : roleId + suffix;
+}
+
 /**
  * Resolves the effective authority capabilities for a single role, inferring
  * sensible least-privilege defaults for preset AgentRoles that omit `capabilities`.

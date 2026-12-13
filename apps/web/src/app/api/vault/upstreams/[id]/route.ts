@@ -4,17 +4,22 @@ import {
   listUpstreamMcpServers,
 } from "@agent-passport/core/store";
 import { syncUpstreamMcpTools } from "@agent-passport/core/vault/mcp-upstream";
+import { logChange, requireHuman } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const person = requireHuman(request, "vault:manage");
+  if (person instanceof NextResponse) return person;
+
   const { id } = await context.params;
   try {
     const summary = await syncUpstreamMcpTools(id);
+    logChange(person, "vault:sync_mcp_server", id, `Refreshed the tools of MCP server '${id}'`);
     return NextResponse.json({
       upstream: summary,
       upstreams: listUpstreamMcpServers(),
@@ -27,9 +32,12 @@ export async function POST(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const person = requireHuman(request, "vault:manage");
+  if (person instanceof NextResponse) return person;
+
   const { id } = await context.params;
   const deleted = deleteUpstreamMcpServer(id);
   if (!deleted) {
@@ -38,6 +46,7 @@ export async function DELETE(
       { status: 404 }
     );
   }
+  logChange(person, "vault:remove_mcp_server", id, `Removed MCP server '${id}'`);
   return NextResponse.json({
     deleted: id,
     upstreams: listUpstreamMcpServers(),

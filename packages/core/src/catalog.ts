@@ -10,7 +10,6 @@ export type ActionDef = {
   describe: string; // what the agent reads when this is offered as a tool
   does: (resource: string) => string; // what the judge reads
   kind: "read" | "publish" | "change" | "spend"; // decides which checks the judge runs
-  humanIfNoJudge?: boolean; // a person must approve while the LLM judge is unavailable
   params: z.AnyZodObject;
   // Extra fixed rules: a reason to block, or a reason a person must approve.
   rules?: (resource: string, params: any) => { deny?: string; human?: string };
@@ -86,7 +85,6 @@ export const CATALOG: Record<string, ActionDef> = {
       "Open a pull request with changed files. Send each file's full new content. The branch is created for you; a person reviews and merges.",
     does: (r) => `Open a pull request in ${r}, for a person to review`,
     kind: "publish",
-    humanIfNoJudge: true,
     params: z
       .object({
         title: text("Pull request title"),
@@ -147,14 +145,12 @@ export const CATALOG: Record<string, ActionDef> = {
     describe: "Deploy an existing Vercel deployment again.",
     does: (r) => `Redeploy the Vercel project ${r.replace("vercel:", "")}`,
     kind: "change",
-    humanIfNoJudge: true,
     params: z.object({ deployment: z.string().regex(/^dpl_[A-Za-z0-9]+$/).describe("Deployment id, e.g. dpl_abc") }).strict(),
   },
   "pagos:pay": {
     describe: "Pay a merchant, within the passport's spend limit.",
     does: (r) => `Pay ${r}`,
     kind: "spend",
-    humanIfNoJudge: true,
     params: z.object({ memo: z.string().optional().describe("What is being bought") }).passthrough(),
   },
 };
@@ -185,6 +181,13 @@ export function catalogCheck(req: {
   const deny: string[] = [];
   const malformed: string[] = [];
   const human: string[] = [];
+  if (req.provider === "mcp") {
+    // Another MCP server's tool. The resource is what the passport limits, so it must be that server.
+    if (!req.action.startsWith(`mcp:${req.resource}:`)) {
+      deny.push(`Action '${req.action}' does not belong to MCP server '${req.resource}'`);
+    }
+    return { deny, malformed, human };
+  }
   const def = actionDef(req.action);
   if (!def) deny.push(`Action '${req.action}' is not in the catalog`);
   if (!req.action.startsWith(`${req.provider}:`)) {

@@ -30,7 +30,7 @@ function canonicalizeValue(value: unknown): unknown {
   return sorted;
 }
 
-function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown): string {
   return JSON.stringify(canonicalizeValue(value));
 }
 
@@ -68,11 +68,8 @@ function canonicalPassportBytes(
   return Buffer.from(canonicalJson(sanitized), "utf8");
 }
 
-function canonicalExecutionRequestBytes(
-  payload: Omit<ExecutionRequest, "request_signature"> & {
-    request_signature?: string;
-  }
-): Buffer {
+/** Exactly what gets signed for any request: canonical JSON of every field but the signature. */
+export function signedText(payload: object): string {
   const sanitized: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(payload)) {
     if (key === "request_signature") continue;
@@ -87,7 +84,7 @@ function canonicalExecutionRequestBytes(
       sanitized[key] = val;
     }
   }
-  return Buffer.from(canonicalJson(sanitized), "utf8");
+  return canonicalJson(sanitized);
 }
 
 function importPublicKey(pubkey: string): crypto.KeyObject {
@@ -153,13 +150,25 @@ export function signPassport(
   };
 }
 
+export function signText(text: string, privkey: string): string {
+  return crypto.sign(null, Buffer.from(text, "utf8"), importPrivateKey(privkey)).toString("base64");
+}
+
+export function verifyText(text: string, signature: string, pubkey: string): boolean {
+  return verifyEd25519(Buffer.from(text, "utf8"), signature, pubkey);
+}
+
+/** Adds what makes a passport or helper request valid once, and the agent's signature. */
+export function signRequest<T extends object>(input: T, agentPrivkey: string) {
+  const payload = { ...input, nonce: crypto.randomUUID(), request_timestamp: Date.now() };
+  return { ...payload, request_signature: signText(signedText(payload), agentPrivkey) };
+}
+
 export function signExecutionRequest(
   payload: Omit<ExecutionRequest, "request_signature">,
   agentPrivkey: string
 ): string {
-  const keyObj = importPrivateKey(agentPrivkey);
-  const data = canonicalExecutionRequestBytes(payload);
-  return crypto.sign(null, data, keyObj).toString("base64");
+  return signText(signedText(payload), agentPrivkey);
 }
 
 export function verifyPassportChain(
@@ -285,6 +294,5 @@ export function verifyRequestSignature(req: ExecutionRequest): boolean {
   if (!req || !req.passport || !req.passport.subject_pubkey || !req.request_signature) {
     return false;
   }
-  const data = canonicalExecutionRequestBytes(req);
-  return verifyEd25519(data, req.request_signature, req.passport.subject_pubkey);
+  return verifyText(signedText(req), req.request_signature, req.passport.subject_pubkey);
 }

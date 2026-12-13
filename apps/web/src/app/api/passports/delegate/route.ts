@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { PassportDelegateInputSchema } from "@agent-passport/contracts";
 import { delegateSubPassport } from "@agent-passport/core/chief/issuance";
+import { signedIn } from "@/lib/session";
 
 // OWNED BY: DEV 2 (see DEV2_CHIEF_AGENTS.md)
 export const runtime = "nodejs";
 
+/** Signed by the agent that holds the parent passport. A signed-in person can also ask, unsigned. */
 export async function POST(request: Request) {
-  const body = await request.json();
-  const parsed = PassportDelegateInputSchema.safeParse(body);
+  const parsed = PassportDelegateInputSchema.safeParse(await request.json().catch(() => undefined));
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid delegation request", details: parsed.error.flatten() },
@@ -15,11 +16,12 @@ export async function POST(request: Request) {
     );
   }
 
-  const result = await delegateSubPassport(parsed.data);
+  const person = parsed.data.request_signature ? undefined : signedIn(request);
+  const result = await delegateSubPassport(parsed.data, person);
   if (!result.ok) {
     return NextResponse.json(
       { error: result.error, trace: result.trace },
-      { status: 403 }
+      { status: result.trace.event_type === "AUTH_DENIED" ? 401 : 403 }
     );
   }
 

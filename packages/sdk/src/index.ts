@@ -5,7 +5,7 @@ import type {
   Provider,
   TraceEvent,
 } from "@agent-passport/contracts";
-import { signExecutionRequest } from "@agent-passport/core/crypto/passport";
+import { signExecutionRequest, signRequest } from "@agent-passport/core/crypto/passport";
 
 // ============================================================================
 // OWNED BY: DEV 2 (see DEV2_CHIEF_AGENTS.md)
@@ -19,8 +19,10 @@ export interface PassportAuthorityConfig {
   url: string;
   /** Registered agent id, e.g. "muse" | "grok" | "duet" | sub-agent id */
   agentId: string;
-  /** Optional Ed25519 private key (base64) for client-side request signing */
+  /** The agent's Ed25519 private key (base64 PKCS8 DER). Signs every request, so the log can prove who sent it */
   privkey?: string;
+  /** How long requestPassport waits for a person to approve a passport that can spend. Default 5 minutes */
+  approvalTimeoutMs?: number;
 }
 
 export interface PassportAuthorityClient {
@@ -70,21 +72,33 @@ export function createPassportAuthority(
 ): PassportAuthorityClient {
   const baseUrl = config.url.replace(/\/$/, "");
 
+  const signed = <T extends object>(input: T) => {
+    if (!config.privkey) throw new Error("config.privkey is needed to sign requests");
+    return signRequest(JSON.parse(JSON.stringify(input)) as T, config.privkey);
+  };
+
   return {
     async requestPassport(input) {
       const res = await fetch(`${baseUrl}/api/passports/request`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          agent_id: config.agentId,
-          task: input.task,
-          ttl_seconds: input.ttlSeconds,
-        }),
+        body: JSON.stringify(
+          signed({ agent_id: config.agentId, task: input.task, ttl_seconds: input.ttlSeconds })
+        ),
       });
-      const data = await res.json();
+      let data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || `Passport request failed (${res.status})`);
       }
+      // 202: it can spend, so a person is deciding.
+      const asked = data.trace?.trace_id;
+      const deadline = Date.now() + (config.approvalTimeoutMs ?? 5 * 60_000);
+      while (data.status === "PENDING_APPROVAL") {
+        if (Date.now() > deadline) throw new Error(`Nobody has approved this passport yet (trace_id=${asked})`);
+        await new Promise((r) => setTimeout(r, 1500));
+        data = await (await fetch(`${baseUrl}/api/passports/request?trace_id=${encodeURIComponent(asked)}`)).json();
+      }
+      if (!data.passport) throw new Error(data.error || "The passport was refused");
       return data;
     },
 
@@ -92,14 +106,16 @@ export function createPassportAuthority(
       const res = await fetch(`${baseUrl}/api/passports/delegate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          parent_passport_id: parentPassport.passport_id,
-          sub_agent_id: input.subAgentId,
-          sub_agent_name: input.subAgentName,
-          task: input.task,
-          requested_scope: input.requestedScope,
-          ttl_seconds: input.ttlSeconds,
-        }),
+        body: JSON.stringify(
+          signed({
+            parent_passport_id: parentPassport.passport_id,
+            sub_agent_id: input.subAgentId,
+            sub_agent_name: input.subAgentName,
+            task: input.task,
+            requested_scope: input.requestedScope,
+            ttl_seconds: input.ttlSeconds,
+          })
+        ),
       });
       const data = await res.json();
       if (!res.ok) {

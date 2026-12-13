@@ -144,6 +144,7 @@ function sdkSnippet(origin: string, agentId: string) {
 const authority = createPassportAuthority({
   url: "${origin}",
   agentId: "${agentId}",
+  privkey: process.env.AGENT_PRIVKEY, // signs every request
 });
 
 const { passport } = await authority.requestPassport({
@@ -154,6 +155,7 @@ const { passport } = await authority.requestPassport({
 function httpSnippet(origin: string, agentId: string) {
   return `curl -X POST ${origin}/api/passports/request \\
   -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer $HUMAN_KEY" \\
   -d '{ "agent_id": "${agentId}", "task": "Check my Agent Passport" }'`;
 }
 

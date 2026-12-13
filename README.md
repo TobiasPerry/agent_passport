@@ -40,8 +40,10 @@ import { createPassportAuthority } from "@agent-passport/sdk";
 const authority = createPassportAuthority({
   url: "http://localhost:3000",
   agentId: "muse",
+  privkey: process.env.MUSE_PRIVKEY, // signs every request
 });
 
+// This one can spend, so it waits until a person approves it in Mission Control.
 const { passport: P_A } = await authority.requestPassport({
   task: "Fix bug on TobiasPerry/agent_passport and cover CI up to $200",
 });

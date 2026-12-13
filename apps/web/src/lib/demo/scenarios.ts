@@ -7,10 +7,11 @@ import {
   type SystemStateSnapshot,
   type TraceEvent,
 } from "@agent-passport/contracts";
-import { signExecutionRequest } from "@agent-passport/core/crypto/passport";
+import { signExecutionRequest, signRequest } from "@agent-passport/core/crypto/passport";
 import {
   appendTrace,
   getPassport,
+  getPendingPassport,
   getStateSnapshot,
   getStoredAgent,
   getVaultSecrets,
@@ -27,7 +28,7 @@ import { verifyAndExecute } from "@agent-passport/core/chief/runtime";
 
 type Got =
   | { ok: true; passport: AgentPassport }
-  | { ok: false; error: string; trace: TraceEvent };
+  | { ok: false; error: string; trace: TraceEvent; pending?: boolean };
 
 type Result = {
   scenario: string;
@@ -79,16 +80,30 @@ function describe(label: string, trace: TraceEvent): string {
 }
 
 function failed(scenario: string, what: string, g: Extract<Got, { ok: false }>): Result {
-  return done(scenario, `${what} failed: ${g.error}`, g.trace);
+  return g.pending
+    ? done(scenario, `Muse is waiting for you: approve its passport in Approvals first. ${g.error}`, g.trace)
+    : done(scenario, `${what} failed: ${g.error}`, g.trace);
 }
+
+// The demo holds the agents' keys, so it signs what each agent would sign for itself.
+function signedBy<T extends object>(agentId: string, input: T): T {
+  const key = getStoredAgent(agentId)?.privkey;
+  return key ? signRequest(input, key) : input;
+}
+
+const askPassport = (agent_id: string, task: string) =>
+  requestAgentPassport(signedBy(agent_id, { agent_id, task }));
 
 const isLive = (p: AgentPassport) => p.status === "ACTIVE" && p.expires_at > Date.now();
 
-function mintRoot() {
-  return requestAgentPassport({
-    agent_id: "muse",
-    task: MUSE_TASK(getVaultSecrets().github_default_repo),
-  });
+async function mintRoot(): Promise<Awaited<ReturnType<typeof requestAgentPassport>>> {
+  const task = MUSE_TASK(getVaultSecrets().github_default_repo);
+  // Clicking again while it waits shows the same request instead of filling Approvals.
+  const { traces, pending_approval_trace_ids } = getStateSnapshot();
+  const id = pending_approval_trace_ids.find((t) => getPendingPassport(t)?.task === task);
+  const trace = traces.find((t) => t.trace_id === id);
+  if (trace) return { ok: false, pending: true, error: trace.deterministic.reasons[0], trace };
+  return askPassport("muse", task);
 }
 
 async function ensureRoot(): Promise<Got> {
@@ -102,7 +117,7 @@ async function ensureRoot(): Promise<Got> {
 
 async function delegateWorker(parent: AgentPassport): Promise<Got> {
   const repo = getVaultSecrets().github_default_repo;
-  return delegateSubPassport({
+  return delegateSubPassport(signedBy(parent.subject_agent_id, {
     parent_passport_id: parent.passport_id,
     sub_agent_id: WORKER,
     sub_agent_name: "GitHub Worker B",
@@ -113,7 +128,7 @@ async function delegateWorker(parent: AgentPassport): Promise<Got> {
       allowed_resources: [repo],
       max_spend_cents: 0,
     },
-  });
+  }));
 }
 
 async function ensureWorker(root: AgentPassport): Promise<Got> {
@@ -145,8 +160,8 @@ async function exec(
   extra: { amount_cents?: number; params?: Record<string, unknown>; untrusted_context?: string } = {}
 ): Promise<TraceEvent> {
   const agent = getStoredAgent(passport.subject_agent_id);
-  if (!agent) {
-    return blocked(passport.subject_agent_id, passport.passport_id, `Unknown agent ${passport.subject_agent_id}`);
+  if (!agent?.privkey) {
+    return blocked(passport.subject_agent_id, passport.passport_id, `The demo can't sign for ${passport.subject_agent_id}`);
   }
   const payload: Omit<ExecutionRequest, "request_signature"> = {
     passport,
@@ -236,7 +251,7 @@ export async function runDemoScenario(input: DemoRunInput): Promise<Result> {
         if (!c.task) {
           return done(scenario, "Custom run needs a task or an action", blocked(agent_id, "none", "No task or action supplied", "MINT"));
         }
-        const m = await requestAgentPassport({ agent_id, task: c.task });
+        const m = await askPassport(agent_id, c.task);
         return m.ok
           ? done(scenario, describe(`Mint for ${agent_id}`, m.trace), m.trace)
           : failed(scenario, "Mint", m);
@@ -257,14 +272,13 @@ export async function runDemoScenario(input: DemoRunInput): Promise<Result> {
             const t = blocked(agent_id, "none", `No active passport for ${agent_id}`);
             return done(scenario, describe("Custom execute", t), t);
           }
-          const m = await requestAgentPassport({
+          const m = await askPassport(
             agent_id,
-            task:
-              c.task ??
+            c.task ??
               (c.action === "pagos:pay"
                 ? `Pay ${c.resource ?? "vercel.com"} up to $${(c.amount_cents ?? 0) / 100}`
-                : `${c.action.split(":").pop()?.replace(/_/g, " ")} on ${c.resource ?? repo}`),
-          });
+                : `${c.action.split(":").pop()?.replace(/_/g, " ")} on ${c.resource ?? repo}`)
+          );
           if (!m.ok) return failed(scenario, "Mint", m);
           passport = m.passport;
         }

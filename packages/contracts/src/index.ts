@@ -119,21 +119,22 @@ export const HumanPrincipalSchema = z.object({
 });
 export type HumanPrincipal = z.infer<typeof HumanPrincipalSchema>;
 
+export const AuthMethodSchema = z.enum([
+  "ed25519",
+  "cimd_pkce",
+  "cimd_private_key_jwt",
+  "human_session",
+  "demo",
+]);
+export type AuthMethod = z.infer<typeof AuthMethodSchema>;
+
 export const PrincipalIdentitySchema = z.object({
   principal_id: z.string().min(1),
   principal_type: PrincipalTypeSchema,
   client_id: z.string().optional(), // Optional CIMD client_id URL
   role_id: z.string().optional(),
   role_ids: z.array(z.string()).optional(),
-  auth_method: z
-    .enum([
-      "ed25519",
-      "cimd_pkce",
-      "cimd_private_key_jwt",
-      "human_session",
-      "demo",
-    ])
-    .optional(),
+  auth_method: AuthMethodSchema.optional(),
 });
 export type PrincipalIdentity = z.infer<typeof PrincipalIdentitySchema>;
 
@@ -352,21 +353,36 @@ export const TraceEventTypeSchema = z.enum([
   "APPROVE",
   "AUTH_DENIED",
   "ROLE_CHANGE",
+  "CONFIG_CHANGE", // vault, MCP servers or policy files
 ]);
 export type TraceEventType = z.infer<typeof TraceEventTypeSchema>;
+
+/** What an agent sent, and whether it was proven to be that agent. */
+export const RequestProofSchema = z.object({
+  verified: z.boolean(), // false = someone else sent this in the agent's name
+  signature: z.string().optional(), // absent when it signed in with OAuth instead (MCP)
+  pubkey: z.string().optional(), // the registered key the signature was checked against
+  text_sha256: z.string(), // hash of the exact request, which GET /api/audit returns
+});
+export type RequestProof = z.infer<typeof RequestProofSchema>;
 
 export const TraceEventSchema = z.object({
   trace_id: z.string(),
   timestamp: z.number(),
   event_type: TraceEventTypeSchema,
-  agent_id: z.string(),
+  agent_id: z.string(), // who the event is about. On AUTH_DENIED, only who the sender claimed to be
   passport_id: z.string(),
   action: z.string().optional(),
   resource: z.string().optional(),
   amount_cents: z.number().int().min(0).optional(),
   status: z.enum(["APPROVED", "PENDING_APPROVAL", "BLOCKED"]),
-  actor_id: z.string().optional(),
+  actor_id: z.string().optional(), // who really did this, once proven: the agent or a person
   actor_type: PrincipalTypeSchema.optional(),
+  auth_method: AuthMethodSchema.optional(), // how they proved it
+  proof: RequestProofSchema.optional(),
+  ref_trace_id: z.string().optional(), // the request an approval answers
+  prev_hash: z.string().optional(), // links each event to the one before it
+  authority_signature: z.string().optional(), // root signature over the whole event
   roles_snapshot: z.array(z.string()).optional(),
   deterministic: z.object({
     verdict: VerdictSchema,
@@ -446,6 +462,10 @@ export const PassportRequestInputSchema = z.object({
   agent_id: z.string().min(1),
   task: z.string().min(1),
   ttl_seconds: z.number().int().positive().max(86400).optional(),
+  // Required from agents, over every other field here. See signRequest in core/crypto/passport.
+  nonce: z.string().min(1).max(200).optional(),
+  request_timestamp: z.number().int().optional(),
+  request_signature: z.string().optional(),
 });
 export type PassportRequestInput = z.infer<typeof PassportRequestInputSchema>;
 
@@ -456,6 +476,10 @@ export const PassportDelegateInputSchema = z.object({
   task: z.string().min(1),
   requested_scope: CapabilityScopeSchema.partial().optional(),
   ttl_seconds: z.number().int().positive().max(86400).optional(),
+  // Required from agents, over every other field here. See signRequest in core/crypto/passport.
+  nonce: z.string().min(1).max(200).optional(),
+  request_timestamp: z.number().int().optional(),
+  request_signature: z.string().optional(),
 });
 export type PassportDelegateInput = z.infer<typeof PassportDelegateInputSchema>;
 

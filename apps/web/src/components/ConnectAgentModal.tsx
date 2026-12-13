@@ -58,6 +58,7 @@ export function ConnectAgentModal({
 const authority = createPassportAuthority({
   url: "${origin}",
   agentId: "${agentId}",
+  privkey: process.env.AGENT_PRIVKEY, // signs every request
 });
 
 // 1. Mint least-privilege passport (clamped by policy.yml ceiling)
@@ -86,6 +87,7 @@ await authority.execute(subPassport, {
       code: `# 1. Request a scoped passport from the headless Authority
 curl -X POST ${origin}/api/passports/request \\
   -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer $HUMAN_KEY" \\
   -d '{
     "agent_id": "${agentId}",
     "task": "Read repo and create one bug issue on TobiasPerry/agent_passport",
@@ -108,6 +110,7 @@ import { createPassportTools } from "@agent-passport/sdk/vercel-ai";
 const authority = createPassportAuthority({
   url: "${origin}",
   agentId: "${agentId}",
+  privkey: process.env.AGENT_PRIVKEY, // signs every request
 });
 
 const { passport } = await authority.requestPassport({

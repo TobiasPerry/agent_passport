@@ -4,20 +4,28 @@ import type {
   CapabilityScope,
   PassportDelegateInput,
   PassportRequestInput,
+  PrincipalIdentity,
   Provider,
   TraceEvent,
 } from "@agent-passport/contracts";
+import { authorizeCapability } from "../auth/authorize";
+import { asPerson, distrust, identifyAgent, type Who } from "../auth/identify";
 import { serviceOf } from "../catalog";
 import { intersectScope, isStrictSubset } from "../crypto/attenuation";
-import { signPassport, verifyPassportChain } from "../crypto/passport";
+import { signedText, signPassport, verifyPassportChain } from "../crypto/passport";
 import {
   appendTrace,
+  dropPendingPassport,
+  getAgentEffectivePermissions,
   getPassport,
+  getPendingPassport,
   getRootKeys,
   getStoredAgent,
   isChainActive,
+  recordApprovalVote,
   registerSubAgent,
   savePassport,
+  savePendingPassport,
 } from "../store";
 import { JEV_TIMEOUT_MS, ask, bool, namesPayee, tryJev } from "./jev";
 
@@ -28,7 +36,7 @@ import { JEV_TIMEOUT_MS, ask, bool, namesPayee, tryJev } from "./jev";
 
 type Result =
   | { ok: true; passport: AgentPassport; trace: TraceEvent; chief_reasoning: string }
-  | { ok: false; error: string; trace: TraceEvent };
+  | { ok: false; error: string; trace: TraceEvent; pending?: boolean }; // pending: a person has to approve it
 
 // The only permissions a passport can be issued with. Jev (or the keywords, offline) picks sets;
 // it never writes a scope. An action missing here, e.g. github:delete_repo, can't be granted.
@@ -203,28 +211,29 @@ function normalise(scope: CapabilityScope): CapabilityScope {
 const isEmpty = (s: CapabilityScope) =>
   !s.actions.length || !s.providers.length || !s.allowed_resources.length;
 
+/** Who sent a request, as far as they proved it, and exactly what they sent. */
+type From = { who: Who; text: string };
+
+function logEvent(event: Omit<TraceEvent, "trace_id" | "timestamp">, from: From): TraceEvent {
+  const trace: TraceEvent = { trace_id: `tr_${randomUUID()}`, timestamp: Date.now(), ...event, ...from.who };
+  appendTrace(trace, from.text);
+  return trace;
+}
+
+const took = (t0: number, llmMs = 0) => performance.now() - t0 - llmMs;
+
 function blocked(
-  event_type: "MINT" | "DELEGATE",
+  event_type: "MINT" | "DELEGATE" | "AUTH_DENIED",
   agent_id: string,
   passport_id: string,
   reasons: string[],
-  t0: number,
-  llmMs = 0
+  from: From,
+  latency_ms: number
 ): Result {
-  const trace: TraceEvent = {
-    trace_id: `tr_${randomUUID()}`,
-    timestamp: Date.now(),
-    event_type,
-    agent_id,
-    passport_id,
-    status: "BLOCKED",
-    deterministic: {
-      verdict: "DENY",
-      reasons,
-      latency_ms: performance.now() - t0 - llmMs,
-    },
-  };
-  appendTrace(trace);
+  const trace = logEvent(
+    { event_type, agent_id, passport_id, status: "BLOCKED", deterministic: { verdict: "DENY", reasons, latency_ms } },
+    from
+  );
   return { ok: false, error: reasons.join("; "), trace };
 }
 
@@ -232,42 +241,92 @@ function approved(
   event_type: "MINT" | "DELEGATE",
   passport: AgentPassport,
   reasoning: string,
-  t0: number,
-  llmMs: number
+  from: From,
+  latency_ms: number
 ): Result {
   savePassport(passport);
-  const trace: TraceEvent = {
-    trace_id: `tr_${randomUUID()}`,
-    timestamp: Date.now(),
-    event_type,
-    agent_id: passport.subject_agent_id,
-    passport_id: passport.passport_id,
-    status: "APPROVED",
-    deterministic: {
-      verdict: "ALLOW",
-      reasons: [reasoning],
-      latency_ms: performance.now() - t0 - llmMs,
+  const trace = logEvent(
+    {
+      event_type,
+      agent_id: passport.subject_agent_id,
+      passport_id: passport.passport_id,
+      status: "APPROVED",
+      deterministic: { verdict: "ALLOW", reasons: [reasoning], latency_ms },
     },
-  };
-  appendTrace(trace);
+    from
+  );
   return { ok: true, passport, trace, chief_reasoning: reasoning };
 }
 
-export async function requestAgentPassport(input: PassportRequestInput): Promise<Result> {
+/**
+ * Is this request really from the agent, or from a signed-in person acting for it? And may they ask?
+ * `forged` means we can't tell who sent it, so the log must not say it was the agent.
+ */
+function checkCaller(
+  agentId: string,
+  input: PassportRequestInput | PassportDelegateInput,
+  person: PrincipalIdentity | undefined,
+  capability: "passport:mint" | "passport:delegate"
+): { from: From; forged?: string; refusal?: string[] } {
+  const text = signedText(input);
+  if (!person) {
+    const { verified, who } = identifyAgent(agentId, input);
+    const forged = distrust(agentId, input, verified);
+    if (forged) return { from: { who: { proof: who.proof }, text }, forged };
+    const may = authorizeCapability({ caller: { principal_id: agentId, principal_type: "agent" }, capability });
+    return { from: { who, text }, refusal: may.allowed ? undefined : may.reasons };
+  }
+  const denied = [person, { principal_id: agentId, principal_type: "agent" as const }]
+    .map((caller) => authorizeCapability({ caller, capability }))
+    .find((d) => !d.allowed);
+  return { from: { who: asPerson(person.principal_id), text }, refusal: denied?.reasons };
+}
+
+/** Signs and returns a passport from the root. `approver` is the person who accepted its budget. */
+function signRoot(
+  draft: { agent_id: string; task: string; scope: CapabilityScope; ttl_seconds: number },
+  approver?: string
+): AgentPassport {
+  const root = getRootKeys();
+  const agent = getStoredAgent(draft.agent_id)!;
+  const role = getAgentEffectivePermissions(draft.agent_id)!;
+  const now = Date.now();
+  return signPassport(
+    {
+      passport_id: `pp_${randomUUID()}`,
+      issuer_id: `root:${root.principal}`,
+      subject_agent_id: agent.agent_id,
+      subject_pubkey: agent.pubkey,
+      mandate_intent: draft.task,
+      scope: draft.scope,
+      issued_at: now,
+      expires_at: now + Math.min(draft.ttl_seconds, role.max_ttl_seconds) * 1000,
+      status: "ACTIVE",
+      // Lets a role change reach passports that were already issued.
+      role_ids: role.active_roles,
+      role_versions: role.role_versions,
+      policy_version: agent.policy_version ?? 1,
+      ...(approver && { sub: `root:${approver}` }),
+    },
+    root.privkey
+  );
+}
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+/** An agent asks for a passport and signs the request. `person` is set when someone signed in asks for it. */
+export async function requestAgentPassport(input: PassportRequestInput, person?: PrincipalIdentity): Promise<Result> {
   const t0 = performance.now();
   const agent = getStoredAgent(input.agent_id);
-  if (!agent) {
-    return blocked("MINT", input.agent_id, "unassigned", [`Unknown agent '${input.agent_id}'`], t0);
+  const { from, forged, refusal } = checkCaller(input.agent_id, input, person, "passport:mint");
+  const deny = (reasons: string[], llmMs = 0) =>
+    blocked("MINT", input.agent_id, "unassigned", reasons, from, took(t0, llmMs));
+
+  if (forged) return blocked("AUTH_DENIED", input.agent_id, "unassigned", [forged], from, took(t0));
+  if (agent?.is_sub_agent) {
+    return deny([`'${agent.agent_id}' is a sub-agent and must receive its passport by delegation`]);
   }
-  if (agent.is_sub_agent) {
-    return blocked(
-      "MINT",
-      agent.agent_id,
-      "unassigned",
-      [`'${agent.agent_id}' is a sub-agent and must receive its passport by delegation`],
-      t0
-    );
-  }
+  if (!agent || refusal) return deny(refusal ?? [`Unknown agent '${input.agent_id}'`]);
 
   const llmStart = performance.now();
   const proposal = await proposeScope(input.task, agent.ceiling_scope);
@@ -275,43 +334,110 @@ export async function requestAgentPassport(input: PassportRequestInput): Promise
 
   const scope = normalise(proposal.scope);
   if (isEmpty(scope)) {
-    return blocked(
-      "MINT",
-      agent.agent_id,
-      "unassigned",
-      [`No passport issued: nothing in this task can be granted to this agent. ${proposal.reasoning}`],
-      t0,
-      llmMs
-    );
+    return deny([`No passport issued: nothing in this task can be granted to this agent. ${proposal.reasoning}`], llmMs);
   }
 
-  const root = getRootKeys();
-  const now = Date.now();
-  const passport = signPassport(
+  const draft = {
+    agent_id: agent.agent_id,
+    task: input.task,
+    scope,
+    ttl_seconds: input.ttl_seconds ?? 3600,
+    reasoning: proposal.reasoning,
+  };
+  if (scope.max_spend_cents === 0) {
+    return approved("MINT", signRoot(draft), proposal.reasoning, from, took(t0, llmMs));
+  }
+
+  const payees = scope.allowed_resources.filter((r) => serviceOf(r) === "pagos").join(", ");
+  const why = `It can spend up to ${dollars(scope.max_spend_cents)} at ${payees}, so a person has to approve it. Task: "${input.task}"`;
+  const trace = logEvent(
     {
-      passport_id: `pp_${randomUUID()}`,
-      issuer_id: `root:${root.principal}`,
-      subject_agent_id: agent.agent_id,
-      subject_pubkey: agent.pubkey,
-      mandate_intent: input.task,
-      scope,
-      issued_at: now,
-      expires_at: now + (input.ttl_seconds ?? 3600) * 1000,
-      status: "ACTIVE",
+      event_type: "MINT",
+      agent_id: agent.agent_id,
+      passport_id: "unassigned",
+      action: "authority:issue_passport",
+      resource: payees,
+      amount_cents: scope.max_spend_cents,
+      status: "PENDING_APPROVAL",
+      deterministic: { verdict: "ESCALATE", reasons: [why, proposal.reasoning], latency_ms: took(t0, llmMs) },
     },
-    root.privkey
+    from
   );
-  return approved("MINT", passport, proposal.reasoning, t0, llmMs);
+  savePendingPassport(trace.trace_id, draft);
+  return { ok: false, pending: true, error: why, trace };
 }
 
-export async function delegateSubPassport(input: PassportDelegateInput): Promise<Result> {
+/** A person answers a waiting passport request. Undefined when `traceId` is not one. */
+export function decidePassport(
+  traceId: string,
+  decision: "APPROVE" | "REJECT",
+  approver: string
+): TraceEvent | undefined {
+  const t0 = performance.now();
+  const draft = getPendingPassport(traceId);
+  if (!draft) return undefined;
+  const close = (
+    status: TraceEvent["status"],
+    reason: string,
+    passport?: AgentPassport,
+    amount_cents = draft.scope.max_spend_cents
+  ) => {
+    if (status !== "PENDING_APPROVAL") dropPendingPassport(traceId);
+    if (passport) savePassport(passport);
+    const verdict = { APPROVED: "ALLOW", PENDING_APPROVAL: "ESCALATE", BLOCKED: "DENY" } as const;
+    return logEvent(
+      {
+        event_type: "APPROVE",
+        ref_trace_id: traceId,
+        agent_id: draft.agent_id,
+        passport_id: passport?.passport_id ?? "unassigned",
+        action: "authority:issue_passport",
+        resource: draft.scope.allowed_resources.filter((r) => serviceOf(r) === "pagos").join(", "),
+        amount_cents,
+        status,
+        deterministic: { verdict: verdict[status], reasons: [reason], latency_ms: took(t0) },
+      },
+      { who: asPerson(approver), text: signedText({ decision, trace_id: traceId, approver }) }
+    );
+  };
+
+  if (decision === "REJECT") return close("BLOCKED", `${approver} refused this passport`);
+
+  // Its limits or status may have changed while it waited.
+  const agent = getStoredAgent(draft.agent_id);
+  const may = authorizeCapability({
+    caller: { principal_id: draft.agent_id, principal_type: "agent" },
+    capability: "passport:mint",
+  });
+  if (!agent || !may.allowed) return close("BLOCKED", may.reasons.join("; "));
+  const scope = normalise(intersectScope(draft.scope, agent.ceiling_scope));
+  if (isEmpty(scope)) return close("BLOCKED", "The agent's limits changed and no longer allow any of this");
+
+  const vote = recordApprovalVote(traceId, approver, scope.require_approvals);
+  if (!vote.quorum_met) {
+    return close("PENDING_APPROVAL", `Approved by ${vote.approved_count} of ${vote.required} (${vote.approvers.join(", ")})`);
+  }
+  return close(
+    "APPROVED",
+    `${vote.approvers.join(" and ")} approved spending up to ${dollars(scope.max_spend_cents)}. ${draft.reasoning}`,
+    signRoot({ ...draft, scope }, approver),
+    scope.max_spend_cents
+  );
+}
+
+/** An agent asks for a narrower passport for its helper. The holder of the parent passport signs. */
+export async function delegateSubPassport(input: PassportDelegateInput, person?: PrincipalIdentity): Promise<Result> {
   const t0 = performance.now();
   const id = input.parent_passport_id;
-  const fail = (reasons: string[], llmMs = 0) =>
-    blocked("DELEGATE", input.sub_agent_id, id, reasons, t0, llmMs);
-
   const parent = getPassport(id);
+  const holder = parent?.subject_agent_id ?? "unknown";
+  const { from, forged, refusal } = checkCaller(holder, input, person, "passport:delegate");
+  const fail = (reasons: string[], llmMs = 0) =>
+    blocked("DELEGATE", input.sub_agent_id, id, reasons, from, took(t0, llmMs));
+
   if (!parent) return fail([`Unknown parent passport '${id}'`]);
+  if (forged) return blocked("AUTH_DENIED", holder, id, [forged], from, took(t0));
+  if (refusal) return fail(refusal);
   const chain = verifyPassportChain(parent, getRootKeys().pubkey);
   if (!chain.valid) return fail(["Parent chain invalid", ...chain.reasons]);
   const active = isChainActive(parent);
@@ -323,6 +449,9 @@ export async function delegateSubPassport(input: PassportDelegateInput): Promise
   }
   const parentAgent = getStoredAgent(parent.subject_agent_id);
   if (!parentAgent) return fail([`Parent agent '${parent.subject_agent_id}' not found`]);
+  if (!parentAgent.privkey) {
+    return fail([`'${parentAgent.agent_id}' keeps its own key, so the Authority can't sign a helper passport for it`]);
+  }
 
   const r = input.requested_scope ?? {};
   const hop = { isDelegationHop: true };
@@ -391,5 +520,5 @@ export async function delegateSubPassport(input: PassportDelegateInput): Promise
     },
     parentAgent.privkey
   );
-  return approved("DELEGATE", passport, reasoning, t0, llmMs);
+  return approved("DELEGATE", passport, reasoning, from, took(t0, llmMs));
 }

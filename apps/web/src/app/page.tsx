@@ -217,7 +217,7 @@ export default function MissionControlPage() {
 
       const res = await fetch("/api/demo/reset", { method: "POST" });
       if (!res.ok) {
-        throw new Error(`Reset failed (HTTP ${res.status})`);
+        throw new Error((await res.json()).error || `Reset failed (HTTP ${res.status})`);
       }
       const nextState = (await res.json()) as SystemStateSnapshot;
       setState(nextState);

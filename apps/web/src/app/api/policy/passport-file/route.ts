@@ -8,6 +8,7 @@ import {
 } from "@agent-passport/core/policy/passport-file";
 import { getStateSnapshot } from "@agent-passport/core/store";
 import { getRequestOrigin } from "@/lib/origin";
+import { logChange, requireHuman } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -41,6 +42,9 @@ export async function GET(request: Request) {
  * high-risk policy expansions (new spend caps, destructive actions, or new upstreams).
  */
 export async function POST(request: Request) {
+  const person = requireHuman(request, "role:manage", "agent:manage", "vault:manage");
+  if (person instanceof NextResponse) return person;
+
   const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
   let input: z.infer<typeof ImportBodySchema>;
 
@@ -114,6 +118,12 @@ export async function POST(request: Request) {
       );
     }
 
+    logChange(
+      person,
+      "policy:import",
+      "passport-file",
+      `Imported roles [${result.applied_roles.join(", ")}], agents [${result.applied_agents.join(", ")}], MCP servers [${result.applied_upstreams.join(", ")}]`
+    );
     return NextResponse.json({
       ...result,
       state: getStateSnapshot(),

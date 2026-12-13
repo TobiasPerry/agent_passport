@@ -12,6 +12,8 @@ import {
   revokePassport,
 } from "@agent-passport/core/store";
 import { rollbackPassportActions } from "@agent-passport/core/vault/connectors";
+import { asPerson } from "@agent-passport/core/auth/identify";
+import { requireHuman } from "@/lib/session";
 
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
 export const runtime = "nodejs";
@@ -22,6 +24,9 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   const t0 = performance.now();
+  const person = requireHuman(request, "passport:revoke:any");
+  if (person instanceof NextResponse) return person;
+
   const { id } = await context.params;
   const body = await request.json().catch(() => ({}));
   const parsed = RevokeInputSchema.safeParse(body);
@@ -62,6 +67,7 @@ export async function POST(
     trace_id: `tr_revoke_${crypto.randomUUID()}`,
     timestamp: Date.now(),
     event_type: "REVOKE",
+    ...asPerson(person.principal_id),
     agent_id: existing.subject_agent_id,
     passport_id: id,
     status: "BLOCKED",

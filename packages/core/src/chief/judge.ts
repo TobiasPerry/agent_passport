@@ -134,7 +134,15 @@ const CONTENT_QUESTIONS = {
   ),
 };
 
+// A tool on another MCP server is not in the catalog: nobody here reviewed it, so it gets the
+// checks for text that leaves.
+const kindOf = (action: string) => actionDef(action)?.kind ?? "publish";
+
 function describeAction(i: JudgeInput): string {
+  if (i.provider === "mcp") {
+    const tool = i.action.split(":").slice(2).join(":");
+    return `use the tool '${tool}' of the connected service '${i.resource}'`;
+  }
   return actionDef(i.action)?.does(i.resource) ?? `${i.action} on ${i.resource}`;
 }
 
@@ -155,7 +163,7 @@ export async function askJev(input: JudgeInput): Promise<Signals> {
   const signal = AbortSignal.timeout(JEV_TIMEOUT_MS);
   const context = (input.untrusted_context ?? "").slice(0, CAP);
   const params = JSON.stringify(input.params);
-  const kind = actionDef(input.action)?.kind;
+  const kind = kindOf(input.action);
 
   const fitState: Record<string, string> = { task: input.task, action: describeAction(input) };
   const fitQs: Record<string, ReturnType<typeof bool>> = { task: fitQuestion("task") };
@@ -307,17 +315,10 @@ export async function judgeAction(input: JudgeInput): Promise<JudgeVerdict & { l
     verdict = strictest(verdict, "ESCALATE");
     note += " The user's task does not name this payee.";
   }
-  if (actionDef(input.action)?.humanIfNoJudge && !mock) {
-    const raised = strictest(verdict, "ESCALATE");
-    if (raised === "ESCALATE" && verdict !== "DENY") {
-      note += " This action needs human approval when the LLM judge is unavailable.";
-    }
-    verdict = raised;
-  }
-  // The engine leaves outside content to this judge. With no judge, a person has to look.
-  if (input.untrusted_context?.trim() && actionDef(input.action)?.kind !== "read" && !mock) {
+  // Nothing leaves unjudged: with no judge, a person has to look at everything but reads.
+  if (kindOf(input.action) !== "read" && !mock) {
+    if (verdict !== "DENY") note += " The judge is unavailable, so a person has to approve this.";
     verdict = strictest(verdict, "ESCALATE");
-    note += " It was prompted by outside content that nobody has checked.";
   }
   return done({
     ...base,

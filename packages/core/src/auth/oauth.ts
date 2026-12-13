@@ -9,11 +9,11 @@ import type {
 } from "@agent-passport/contracts";
 import { intersectScope } from "../crypto/attenuation";
 import {
-  signExecutionRequest,
+  signedText,
   signPassport,
   verifyPassportChain,
 } from "../crypto/passport";
-import { evaluateDeterministicPolicy } from "../policy/enforce";
+import { verifyAndExecute } from "../chief/runtime";
 import {
   appendTrace,
   getAgentEffectivePermissions,
@@ -24,19 +24,12 @@ import {
   getStoredAgent,
   getVaultSecrets,
   isChainActive,
-  listAllUpstreamSecrets,
-  recordActionJournal,
-  recordPassportUsage,
   savePassport,
-  savePendingApproval,
   upsertCimdAgent,
   type IssuedBearerToken,
   type PendingOAuthRequest,
 } from "../store";
-import { executeVaultAction } from "../vault/connectors";
-import { scanOutboundParams } from "../vault/dlp";
 import {
-  executeUpstreamMcpTool,
   listPermittedUpstreamToolsForPassport,
   parseUpstreamToolName,
 } from "../vault/mcp-upstream";
@@ -46,6 +39,7 @@ import {
   verifyClientAssertionJwt,
   type CimdResolveOptions,
 } from "./cimd";
+import { asPerson, identifyOAuthAgent } from "./identify";
 
 // ============================================================================
 // Headless MCP OAuth 2.1 + PKCE (S256) + RFC 8707 + CIMD Authorization Server
@@ -293,8 +287,8 @@ export function approveAuthorizationRequest(
 
   const principalId = input.principal_id || getRootKeys().principal;
   const mandateIntent =
-    input.mandate_intent?.trim() ||
-    `MCP OAuth authorization for ${pending.client_name} (${pending.client_domain}) as role '${role.display_name}'`;
+    // What the judge compares every action with, so it has to say what the agent is for.
+    input.mandate_intent?.trim() || role.description;
 
   const now = Date.now();
   const code = `ap_code_${crypto.randomBytes(24).toString("base64url")}`;
@@ -531,6 +525,7 @@ export async function exchangeAuthorizationCode(
       ],
       latency_ms: 0.4,
     },
+    ...asPerson(entry.principal_id), // the person who gave consent
     result_preview: `Minted MCP Passport ${passportId} for ${entry.cimd.client_name} (role: ${entry.role_id})`,
   };
   appendTrace(trace);
@@ -715,8 +710,8 @@ export function listMcpToolsForPassport(
 }
 
 /**
- * Executes an MCP `tools/call` gated by Agent Passport's Layer 1 Deterministic Policy Engine,
- * outbound DLP scanner, Vault Proxy, usage ledger, and TraceEvent audit log.
+ * Turns an MCP `tools/call` into an execution request and hands it to the same runtime every
+ * other agent uses (chief/runtime.ts): fixed rules, judge, human approval, vault and log.
  */
 export async function executeMcpToolCall(input: {
   passport: AgentPassport;
@@ -736,8 +731,7 @@ export async function executeMcpToolCall(input: {
   let action: string;
   let resource: string;
   let amountCents: number | undefined;
-  let params: Record<string, unknown> = { ...args };
-  let upstreamCall: { upstreamId: string; toolName: string } | undefined;
+  const params: Record<string, unknown> = { ...args };
 
   switch (toolName) {
     case "github_list_repos":
@@ -788,10 +782,6 @@ export async function executeMcpToolCall(input: {
         provider = "mcp";
         action = parsedUpstream.action;
         resource = parsedUpstream.upstreamId;
-        upstreamCall = {
-          upstreamId: parsedUpstream.upstreamId,
-          toolName: parsedUpstream.toolName,
-        };
         break;
       }
 
@@ -802,6 +792,7 @@ export async function executeMcpToolCall(input: {
         agent_id: passport.subject_agent_id,
         passport_id: passport.passport_id,
         action: `mcp:${toolName}`,
+        ...identifyOAuthAgent(passport.subject_agent_id, args),
         status: "BLOCKED",
         deterministic: {
           verdict: "DENY",
@@ -809,7 +800,7 @@ export async function executeMcpToolCall(input: {
           latency_ms: 0.1,
         },
       };
-      appendTrace(trace);
+      appendTrace(trace, signedText(args));
       return {
         ok: false,
         status: "BLOCKED",
@@ -823,9 +814,8 @@ export async function executeMcpToolCall(input: {
     typeof args.untrusted_context === "string" ? args.untrusted_context : undefined;
   delete params.untrusted_context;
 
-  const storedAgent = getStoredAgent(passport.subject_agent_id);
-  const now = Date.now();
-  const unsignedReq: Omit<ExecutionRequest, "request_signature"> = {
+  // Same rules, judge, approvals and log as an agent that signs its requests.
+  const req: ExecutionRequest = {
     passport,
     provider,
     action,
@@ -833,173 +823,25 @@ export async function executeMcpToolCall(input: {
     ...(amountCents !== undefined ? { amount_cents: amountCents } : {}),
     params,
     ...(untrustedContext ? { untrusted_context: untrustedContext } : {}),
-    nonce: `mcp_${crypto.randomUUID()}`,
-    request_timestamp: now,
+    request_signature: "",
   };
-
-  // Sign with the enrolled agent's local Ed25519 key when server-managed; when the
-  // agent owns an external CIMD keypair (privkey=""), caller identity was already
-  // cryptographically proven at the MCP OAuth 2.1 + PKCE/private_key_jwt layer.
-  const canSignWithStoredKey = Boolean(
-    storedAgent?.privkey && storedAgent.pubkey === passport.subject_pubkey
+  const { trace, execution } = await verifyAndExecute(
+    req,
+    identifyOAuthAgent(passport.subject_agent_id, req)
   );
-  const req: ExecutionRequest = {
-    ...unsignedReq,
-    request_signature: canSignWithStoredKey
-      ? signExecutionRequest(unsignedReq, storedAgent!.privkey)
-      : "",
-  };
-
-  // Run full Layer 1 Deterministic Policy Engine (chain, status, quotas, spend,
-  // param rules, time windows, taint escalation, probing auto-quarantine)
-  let policy = evaluateDeterministicPolicy(req, {
-    skipRequestSignature: !canSignWithStoredKey,
-  });
-
-  // Outbound DLP scan before touching Vault (guards GitHub + all upstream MCP secrets!)
-  if (policy.verdict !== "DENY") {
-    const dlp = scanOutboundParams(params, [
-      secrets.github_token,
-      ...listAllUpstreamSecrets(),
-    ]);
-    if (!dlp.ok) {
-      policy = {
-        ...policy,
-        verdict: "DENY",
-        reasons: [
-          ...dlp.findings.map(
-            (f) => `Vault DLP blocked ${f.category} exfiltration in '${f.field}'`
-          ),
-        ],
-      };
-    }
-  }
-
-  const traceId = `tr_${crypto.randomBytes(6).toString("hex")}`;
-
-  if (policy.verdict === "DENY") {
-    const trace: TraceEvent = {
-      trace_id: traceId,
-      timestamp: now,
-      event_type: policy.auto_quarantined ? "QUARANTINE" : "EXECUTE",
-      agent_id: passport.subject_agent_id,
-      passport_id: passport.passport_id,
-      action,
-      resource,
-      amount_cents: amountCents,
-      status: "BLOCKED",
-      deterministic: {
-        verdict: "DENY",
-        reasons: policy.reasons,
-        latency_ms: policy.latency_ms,
-      },
-    };
-    appendTrace(trace);
-    return {
-      ok: false,
-      status: "BLOCKED",
-      trace,
-      error: policy.reasons.join("; "),
-    };
-  }
-
-  if (policy.verdict === "ESCALATE") {
-    savePendingApproval(traceId, req);
-    const trace: TraceEvent = {
-      trace_id: traceId,
-      timestamp: now,
-      event_type: "EXECUTE",
-      agent_id: passport.subject_agent_id,
-      passport_id: passport.passport_id,
-      action,
-      resource,
-      amount_cents: amountCents,
-      status: "PENDING_APPROVAL",
-      deterministic: {
-        verdict: "ESCALATE",
-        reasons: policy.reasons,
-        latency_ms: policy.latency_ms,
-      },
-      result_preview: `Awaiting human approval (trace ${traceId})`,
-    };
-    appendTrace(trace);
-    return {
-      ok: false,
-      status: "PENDING_APPROVAL",
-      trace,
-      error: `Action escalated for human approval (trace_id=${traceId}): ${policy.reasons.join("; ")}`,
-    };
-  }
-
-  // ALLOW -> Execute via central Access Keys Vault (built-in or Universal Downstream MCP)
-  const execution = upstreamCall
-    ? await executeUpstreamMcpTool({
-        upstreamId: upstreamCall.upstreamId,
-        toolName: upstreamCall.toolName,
-        args: params,
-        dryRun: policy.dry_run,
-      })
-    : await executeVaultAction({
-        provider,
-        action,
-        resource,
-        amount_cents: amountCents,
-        params,
-        dry_run: policy.dry_run,
-      });
-
-  if (execution.ok) {
-    recordPassportUsage(passport, amountCents ?? 0);
-    recordActionJournal({
-      timestamp: now,
-      passport_id: passport.passport_id,
-      agent_id: passport.subject_agent_id,
-      provider,
-      action,
-      resource,
-      amount_cents: amountCents,
-      external_id:
-        typeof execution.data?.issue_number === "number"
-          ? String(execution.data.issue_number)
-          : typeof execution.data?.receipt_id === "string"
-            ? execution.data.receipt_id
-            : undefined,
-      external_url: execution.external_url,
-      mode:
-        execution.data?.mode === "live" ||
-        execution.data?.mode === "mock" ||
-        execution.data?.mode === "dry_run" ||
-        execution.data?.mode === "safe_simulated"
-          ? execution.data.mode
-          : undefined,
-    });
-  }
-
-  const trace: TraceEvent = {
-    trace_id: traceId,
-    timestamp: now,
-    event_type: "EXECUTE",
-    agent_id: passport.subject_agent_id,
-    passport_id: passport.passport_id,
-    action,
-    resource,
-    amount_cents: amountCents,
-    status: execution.ok ? "APPROVED" : "BLOCKED",
-    deterministic: {
-      verdict: "ALLOW",
-      reasons: policy.reasons,
-      latency_ms: policy.latency_ms,
-    },
-    result_preview: execution.summary,
-    external_url: execution.external_url,
-  };
-  appendTrace(trace);
-
+  const why = [...trace.deterministic.reasons, trace.semantic?.explanation].filter(Boolean).join("; ");
   return {
-    ok: execution.ok,
-    status: execution.ok ? "APPROVED" : "BLOCKED",
+    ok: trace.status === "APPROVED",
+    status: trace.status,
     trace,
     execution,
-    ...(execution.ok ? {} : { error: execution.summary }),
+    ...(trace.status === "APPROVED"
+      ? {}
+      : {
+          error:
+            trace.status === "PENDING_APPROVAL"
+              ? `A person has to approve this (trace_id=${trace.trace_id}): ${why}`
+              : execution?.summary ?? why,
+        }),
   };
 }

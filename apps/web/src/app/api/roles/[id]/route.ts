@@ -12,6 +12,8 @@ import {
   listRoles,
   updateCustomRole,
 } from "@agent-passport/core/store";
+import { asPerson } from "@agent-passport/core/auth/identify";
+import { requireHuman } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,6 +35,9 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   const t0 = performance.now();
+  const person = requireHuman(request, "role:manage");
+  if (person instanceof NextResponse) return person;
+
   const { id } = await context.params;
 
   let body: unknown;
@@ -62,6 +67,7 @@ export async function PATCH(
     trace_id: `tr_role_${crypto.randomBytes(6).toString("hex")}`,
     timestamp: Date.now(),
     event_type: "ROLE_CHANGE",
+    ...asPerson(person.principal_id),
     agent_id: "authority",
     passport_id: `role:${updated.role_id}`,
     action: updated.active === false ? "role:deactivate" : "role:update",
@@ -89,10 +95,13 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const t0 = performance.now();
+  const person = requireHuman(request, "role:manage");
+  if (person instanceof NextResponse) return person;
+
   const { id } = await context.params;
   const deleted = deleteRole(id);
   if (!deleted) {
@@ -103,6 +112,7 @@ export async function DELETE(
     trace_id: `tr_role_${crypto.randomBytes(6).toString("hex")}`,
     timestamp: Date.now(),
     event_type: "ROLE_CHANGE",
+    ...asPerson(person.principal_id),
     agent_id: "authority",
     passport_id: `role:${id}`,
     action: "role:delete",
