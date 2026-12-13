@@ -40,6 +40,7 @@ const GUARDED = [
   ["/api/roles", "POST"],
   ["/api/roles/x", "PATCH"],
   ["/api/roles/x", "DELETE"],
+  ["/api/agents", "POST"],
   ["/api/agents/muse/roles", "PATCH"],
   ["/api/policy/passport-file", "POST"],
   ["/api/demo/run", "POST"],

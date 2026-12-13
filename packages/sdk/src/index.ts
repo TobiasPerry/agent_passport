@@ -40,8 +40,10 @@ export interface PassportAuthorityClient {
     input: {
       subAgentId: string;
       subAgentName?: string;
+      subAgentPubkey?: string;
       task: string;
       requestedScope?: Partial<CapabilityScope>;
+      houseRules?: string[];
       ttlSeconds?: number;
     }
   ): Promise<{
@@ -111,8 +113,10 @@ export function createPassportAuthority(
             parent_passport_id: parentPassport.passport_id,
             sub_agent_id: input.subAgentId,
             sub_agent_name: input.subAgentName,
+            sub_agent_pubkey: input.subAgentPubkey,
             task: input.task,
             requested_scope: input.requestedScope,
+            house_rules: input.houseRules,
             ttl_seconds: input.ttlSeconds,
           })
         ),

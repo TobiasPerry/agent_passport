@@ -16,8 +16,8 @@ import { resolveApprovalDecision, verifyAndExecute } from "../src/chief/runtime"
 import { sha256, verifyLog } from "../src/crypto/audit";
 import { generateAgentKeypair, signPassport, signRequest, verifyPassportChain, verifyText } from "../src/crypto/passport";
 import {
-  assignAgentRoles, getPassport, getRequestText, getRole, getRootKeys, getStateSnapshot, getStoredAgent, savePassport,
-  setAgentLimits, setAgentStatus, updateCustomRole, updateVaultConfig, upsertCimdAgent,
+  assignAgentRoles, getAgentEffectivePermissions, getPassport, getPassportTaint, getRequestText, getRole, getRootKeys, getStateSnapshot, getStoredAgent, savePassport,
+  setAgentStatus, updateCustomRole, updateVaultConfig, upsertCimdAgent,
 } from "../src/store";
 import { registerUpstreamMcpServer } from "../src/vault/mcp-upstream";
 
@@ -80,6 +80,12 @@ const BUY = "Pay vercel.com up to $50";
     assert.ok(!r.ok && r.trace.event_type === "AUTH_DENIED");
   }
   assert.equal(getStoredAgent("helper"), undefined);
+  const own = generateAgentKeypair().pubkey;
+  assert.ok((await delegateSubPassport(signRequest({ ...input, sub_agent_id: "outside", sub_agent_pubkey: own }, muse.privkey))).ok);
+  const swap = await delegateSubPassport(
+    signRequest({ ...input, sub_agent_id: "outside", sub_agent_pubkey: generateAgentKeypair().pubkey }, muse.privkey)
+  );
+  assert.ok(!swap.ok && /another key/.test(swap.error)); // nobody takes over an existing helper's name
   const r = await delegateSubPassport(signRequest(input, muse.privkey));
   assert.ok(r.ok, r.ok ? "" : r.error);
   assert.equal(r.trace.actor_id, "muse");
@@ -153,10 +159,17 @@ const BUY = "Pay vercel.com up to $50";
   set({ max_spend_cents: 1000 });
   updateCustomRole("devops_ops", { description: "edited" });
   assert.equal(limit().max_spend_cents, 1000);
-  assert.deepEqual(getStoredAgent("muse")!.role_ids, ["devops_ops"]);
+  assert.equal(getAgentEffectivePermissions("muse")!.ceiling_scope.max_spend_cents, 1000);
+  const small = await ask("Pay vercel.com up to $400");
+  assert.equal(small.trace.amount_cents, 1000); // new passports get the new limit
+  await resolveApprovalDecision(small.trace.trace_id, "REJECT", "human:tobias");
+  assignAgentRoles("muse", { attach: ["guard_dual_approval"] }); // guardrails still apply on top
+  assert.equal(getAgentEffectivePermissions("muse")!.ceiling_scope.require_approvals, 2);
+  updateCustomRole("devops_ops", { description: "edited with a guardrail on" });
+  assignAgentRoles("muse", { detach: ["guard_dual_approval"] });
+  assert.equal(getAgentEffectivePermissions("muse")!.ceiling_scope.require_approvals, undefined); // and leave with it
   set({ max_spend_cents: shared });
   assert.equal(limit().max_spend_cents, shared);
-  assert.equal(getStoredAgent("muse")!.ceiling_override, undefined);
 
   const r = await ask("Pay vercel.com up to $400");
   const p = getPassport((await approve(r.trace.trace_id)).passport_id)!;
@@ -169,6 +182,13 @@ const BUY = "Pay vercel.com up to $50";
     signRequest({ passport: p, provider: "pagos", action: "pagos:pay", resource: "vercel.com", amount_cents: 2000, params: {} }, muse.privkey)
   );
   assert.equal(pay.trace.status, "APPROVED", why(pay.trace)); // passports issued before keep working
+  assignAgentRoles("muse", { role_ids: ["devops_ops"] }); // choosing a role again goes back to its limits
+  assert.equal(limit().human_approval_above_cents, 25000);
+  set({ max_spend_cents: 1000 });
+  updateCustomRole("devops_ops", { active: false }); // and with the role off, own limits grant nothing
+  assert.deepEqual(getAgentEffectivePermissions("muse")!.ceiling_scope.actions, []);
+  updateCustomRole("devops_ops", { active: true });
+  assignAgentRoles("muse", { role_ids: ["devops_ops"] });
 }
 
 // taking a role's permissions away reaches passports that were already issued
@@ -202,10 +222,18 @@ const BUY = "Pay vercel.com up to $50";
     allowed_resources: [REPO, "vercel.com", "notes"], max_spend_cents: 50000, human_approval_above_cents: 25000,
   };
   updateCustomRole("bug_triager", { ceiling_scope: scope });
-  const agent = upsertCimdAgent({
+  const connect = () => upsertCimdAgent({
     client_id: "https://agent.example/client.json", client_name: "Outside agent", domain: "agent.example", role_id: "bug_triager",
     auth_method: "private_key_jwt", ceiling_scope: scope, pubkey: generateAgentKeypair().pubkey,
   });
+  connect();
+  const agentId = connect().agent_id;
+  updateVaultConfig({
+    update_house_rules: { agent_id: agentId, house_rules: ["Never post in Slack"] },
+    update_ceiling: { agent_id: agentId, ceiling_scope: { ...scope, max_spend_cents: 40000 } },
+  });
+  const agent = connect(); // connecting again keeps what a person set
+  assert.deepEqual([agent.house_rules, agent.ceiling_scope.max_spend_cents], [["Never post in Slack"], 40000]);
   assert.equal(agent.privkey, ""); // we can't sign for it
   const issue = (): AgentPassport => {
     const p = signPassport(
@@ -249,6 +277,8 @@ const BUY = "Pay vercel.com up to $50";
   assert.equal(waiting.status, "PENDING_APPROVAL");
   assert.deepEqual(called, ["create_note"]);
   assert.equal((await approve(waiting.trace.trace_id)).status, "APPROVED");
+  const used = getPassport(waiting.trace.passport_id)!;
+  assert.match(getPassportTaint(used)[0].excerpt, /note saved/); // the judge will see it next time
   assert.deepEqual(called, ["create_note", "create_note"]);
   for (const tool of ["github_create_issue", "pagos_pay"]) {
     const r = await call(tool, tool === "pagos_pay" ? { merchant: "vercel.com", amount_cents: 1000 } : report);

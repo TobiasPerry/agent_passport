@@ -191,6 +191,18 @@ function intersectParamRules(
   );
 }
 
+function isActionCoveredBySet(action: string, parentActions: ReadonlySet<string>): boolean {
+  if (parentActions.has(action)) return true;
+  if (action.startsWith("mcp:")) {
+    if (parentActions.has("mcp:*")) return true;
+    const parts = action.split(":");
+    if (parts.length >= 3 && parentActions.has(`mcp:${parts[1]}:*`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Deterministic set intersection over CapabilityScope.
  * The returned scope is mathematically guaranteed to satisfy:
@@ -212,7 +224,7 @@ export function intersectScope(
   const allowedProviders = new Set<string>(providers);
   const actions = unique(
     proposed.actions.filter((a) => {
-      if (!ceilingActions.has(a)) return false;
+      if (!isActionCoveredBySet(a, ceilingActions)) return false;
       const sepIdx = a.indexOf(":");
       if (sepIdx > 0) {
         return allowedProviders.has(a.slice(0, sepIdx));
@@ -361,7 +373,7 @@ export function isStrictSubset(
 
   const parentActions = new Set<string>(parent.actions);
   for (const a of unique(child.actions)) {
-    if (!parentActions.has(a)) {
+    if (!isActionCoveredBySet(a, parentActions)) {
       reasons.push(`Action '${a}' exceeds parent scope`);
     }
   }

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { TraceEvent } from "@agent-passport/contracts";
 import { AgentAvatar } from "@/components/AgentAvatar";
+import { getAgentMeta } from "@/lib/agentMeta";
 
 // OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
 
@@ -49,11 +50,8 @@ function formatUsd(cents: number): string {
 }
 
 function friendlyAgentName(id: string): string {
-  if (id === "muse") return "Muse";
-  if (id === "grok") return "Grok";
-  if (id === "duet") return "Duet";
   if (id === "github-worker-b") return "GitHub Helper";
-  return id;
+  return getAgentMeta(id).name;
 }
 
 function humanHeadline(trace: TraceEvent): string {
@@ -75,6 +73,9 @@ function humanHeadline(trace: TraceEvent): string {
   if (trace.event_type === "CONFIG_CHANGE") {
     return trace.deterministic.reasons[0] ?? "Settings changed";
   }
+  if (trace.event_type === "ROLE_CHANGE") {
+    return `Policy updated for ${agent}`;
+  }
   if (trace.event_type === "MINT" && trace.status === "PENDING_APPROVAL") {
     return `${agent} asked for a passport that can spend ${amount}`;
   }
@@ -94,7 +95,9 @@ function humanHeadline(trace: TraceEvent): string {
   if (trace.event_type === "APPROVE") {
     return trace.status === "APPROVED"
       ? `You approved ${agent}’s request`
-      : `You declined ${agent}’s request`;
+      : trace.status === "PENDING_APPROVAL"
+        ? `Partial quorum vote for ${agent}`
+        : `You declined ${agent}’s request`;
   }
 
   if (trace.status === "PENDING_APPROVAL") {
@@ -145,9 +148,7 @@ export function TraceWaterfall({
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
   const pendingSet = new Set(pendingApprovalTraceIds);
-  const pendingCount = traces.filter(
-    (t) => pendingSet.has(t.trace_id)
-  ).length;
+  const pendingCount = traces.filter((t) => pendingSet.has(t.trace_id)).length;
   const blockedCount = traces.filter((t) => t.status === "BLOCKED").length;
 
   const filtered = traces.filter((t) => {

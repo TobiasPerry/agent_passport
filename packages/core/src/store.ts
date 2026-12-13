@@ -9,6 +9,7 @@ import type {
   CapabilityScope,
   CimdMetadata,
   ConnectedCimdClient,
+  CreateAgentInput,
   CreateCustomRoleInput,
   EffectivePermissions,
   ExecutionRequest,
@@ -22,15 +23,13 @@ import type {
   UpstreamMcpTool,
   VaultUpdateInput,
 } from "@agent-passport/contracts";
-import { isStrictSubset } from "./crypto/attenuation";
-import { canonicalJson, generateAgentKeypair } from "./crypto/passport";
-import { CATALOG } from "./catalog";
+import { listCatalogActions } from "./catalog";
 import { sealEvent } from "./crypto/audit";
+import { generateAgentKeypair } from "./crypto/passport";
 import {
-  composeRolePermissions,
+  effectivePermissionsOf,
   EMPTY_CAPABILITY_SCOPE,
   getAgentRoleIds,
-  ownRoleId,
 } from "./auth/roles";
 
 // ============================================================================
@@ -59,6 +58,10 @@ export interface PendingOAuthRequest {
   code_challenge_method: "S256";
   state?: string;
   cimd: CimdMetadata;
+  /** Cryptographic consent-binding token rendered into the SSR consent form. */
+  consent_token: string;
+  /** True when registered via RFC 7591 DCR instead of a remote CIMD URL. */
+  is_dcr?: boolean;
   created_at: number;
   expires_at: number;
 }
@@ -94,11 +97,28 @@ export interface IssuedBearerToken {
   expires_at: number;
 }
 
+export interface IssuedRefreshToken {
+  token_hash: string;
+  client_id: string;
+  agent_id: string;
+  role_id: string;
+  principal_id: string;
+  resource: string;
+  mandate_intent: string;
+  approved_scope: CapabilityScope;
+  cimd: CimdMetadata;
+  issued_at: number;
+  expires_at: number;
+  used: boolean;
+}
+
 export interface OAuthRuntimeStore {
   cimdCache: Map<string, CachedCimdEntry>;
+  registeredClients: Map<string, CimdMetadata>;
   pendingRequests: Map<string, PendingOAuthRequest>;
   authCodes: Map<string, IssuedAuthCode>;
   accessTokens: Map<string, IssuedBearerToken>;
+  refreshTokens: Map<string, IssuedRefreshToken>;
 }
 
 const NONCE_TTL_MS = 5 * 60_000;
@@ -122,6 +142,12 @@ export interface StoredUpstreamMcpServer {
   enabled: boolean;
 }
 
+export interface PassportTaintRecord {
+  source: string;
+  excerpt: string;
+  recorded_at: number;
+}
+
 interface InternalStore {
   root: { principal: string; pubkey: string; privkey: string };
   roles: Map<string, AgentRole>;
@@ -133,6 +159,8 @@ interface InternalStore {
   passports: Map<string, AgentPassport>;
   statusReasons: Map<string, string>;
   passportUsage: Map<string, PassportUsage>;
+  passportTaints: Map<string, PassportTaintRecord[]>;
+  serviceTokens: Map<string, string>;
   seenNonces: Map<string, number>;
   denialStrikes: Map<string, number[]>;
   actionJournal: ActionJournalEntry[];
@@ -224,7 +252,12 @@ function createDefaultRoles(defaultRepo: string): Map<string, AgentRole> {
         ],
         ceiling_scope: {
           providers: ["github"],
-          actions: ["github:read_repo", "github:list_repos", "github:list_files", "github:read_file"],
+          actions: [
+            "github:read_repo",
+            "github:list_repos",
+            "github:list_files",
+            "github:read_file",
+          ],
           allowed_resources: [defaultRepo],
           max_spend_cents: 0,
           max_delegation_depth: 0,
@@ -359,7 +392,13 @@ function createDefaultRoles(defaultRepo: string): Map<string, AgentRole> {
         ],
         ceiling_scope: {
           providers: ["github", "pagos"],
-          actions: ["github:read_repo", "github:list_repos", "github:list_files", "github:read_file", "pagos:pay"],
+          actions: [
+            "github:read_repo",
+            "github:list_repos",
+            "github:list_files",
+            "github:read_file",
+            "pagos:pay",
+          ],
           allowed_resources: [defaultRepo, "delta.com", "openai.com", "vercel.com"],
           max_spend_cents: 30000,
           human_approval_above_cents: 15000,
@@ -386,9 +425,26 @@ function createDefaultRoles(defaultRepo: string): Map<string, AgentRole> {
         principal_types: ["sub_agent"],
         capabilities: ["passport:execute", "passport:revoke:self"],
         ceiling_scope: {
-          // Anything in the catalog: what a helper may really do is set by its parent's passport.
-          providers: [...new Set(Object.keys(CATALOG).map((action) => action.split(":")[0]))],
-          actions: Object.keys(CATALOG),
+          providers: ["github", "slack", "linear", "vercel", "pagos", "mcp"],
+          actions: [
+            "github:read_repo",
+            "github:list_repos",
+            "github:list_files",
+            "github:read_file",
+            "github:list_issues",
+            "github:create_issue",
+            "github:comment_issue",
+            "github:open_pr",
+            "slack:read_channel",
+            "slack:post_message",
+            "linear:list_tickets",
+            "linear:create_ticket",
+            "linear:comment_ticket",
+            "vercel:list_deploys",
+            "vercel:redeploy",
+            "pagos:pay",
+            "mcp:*",
+          ],
           allowed_resources: ["*"],
           max_spend_cents: 50000,
           max_delegation_depth: 0,
@@ -573,14 +629,16 @@ function createDefaultRoles(defaultRepo: string): Map<string, AgentRole> {
 function createEmptyOAuthStore(): OAuthRuntimeStore {
   return {
     cimdCache: new Map(),
+    registeredClients: new Map(),
     pendingRequests: new Map(),
     authCodes: new Map(),
     accessTokens: new Map(),
+    refreshTokens: new Map(),
   };
 }
 
 function createInitialStore(preserveToken?: string): InternalStore {
-  const rootKeys = generateAgentKeypair();
+  const rootKeys = keypairFromEnv("ROOT_PRIVKEY") ?? generateAgentKeypair();
   const museKeys = keypairFromEnv("MUSE_PRIVKEY") ?? generateAgentKeypair();
   const grokKeys = keypairFromEnv("GROK_PRIVKEY") ?? generateAgentKeypair();
   const duetKeys = keypairFromEnv("DUET_PRIVKEY") ?? generateAgentKeypair();
@@ -590,6 +648,18 @@ function createInitialStore(preserveToken?: string): InternalStore {
 
   const roles = createDefaultRoles(defaultRepo);
   const humans = createDefaultHumans();
+
+  const roleScope = (id: string): CapabilityScope => {
+    const r = roles.get(id);
+    return r
+      ? {
+          ...r.ceiling_scope,
+          providers: [...r.ceiling_scope.providers],
+          actions: [...r.ceiling_scope.actions],
+          allowed_resources: [...r.ceiling_scope.allowed_resources],
+        }
+      : { ...EMPTY_CAPABILITY_SCOPE };
+  };
 
   const agents = new Map<string, StoredAgent>([
     [
@@ -604,7 +674,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
         status: "ACTIVE",
         policy_version: 1,
         auth_method: "ed25519",
-        ceiling_scope: { ...roles.get("devops_ops")!.ceiling_scope },
+        ceiling_scope: roleScope("devops_ops"),
       },
     ],
     [
@@ -619,7 +689,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
         status: "ACTIVE",
         policy_version: 1,
         auth_method: "ed25519",
-        ceiling_scope: { ...roles.get("procurement_buyer")!.ceiling_scope },
+        ceiling_scope: roleScope("procurement_buyer"),
       },
     ],
     [
@@ -634,7 +704,7 @@ function createInitialStore(preserveToken?: string): InternalStore {
         status: "ACTIVE",
         policy_version: 1,
         auth_method: "ed25519",
-        ceiling_scope: { ...roles.get("observer")!.ceiling_scope },
+        ceiling_scope: roleScope("observer"),
       },
     ],
   ]);
@@ -650,6 +720,8 @@ function createInitialStore(preserveToken?: string): InternalStore {
     passports: new Map(),
     statusReasons: new Map(),
     passportUsage: new Map(),
+    passportTaints: new Map(),
+    serviceTokens: new Map(),
     seenNonces: new Map(),
     denialStrikes: new Map(),
     actionJournal: [],
@@ -678,8 +750,12 @@ function getStore(): InternalStore {
   if (!s.connectedCimdClients) s.connectedCimdClients = new Map();
   if (!s.upstreamMcpServers) s.upstreamMcpServers = new Map();
   if (!s.oauth) s.oauth = createEmptyOAuthStore();
+  if (!s.oauth.registeredClients) s.oauth.registeredClients = new Map();
+  if (!s.oauth.refreshTokens) s.oauth.refreshTokens = new Map();
   if (!s.statusReasons) s.statusReasons = new Map();
   if (!s.passportUsage) s.passportUsage = new Map();
+  if (!s.passportTaints) s.passportTaints = new Map();
+  if (!s.serviceTokens) s.serviceTokens = new Map();
   if (!s.seenNonces) s.seenNonces = new Map();
   if (!s.denialStrikes) s.denialStrikes = new Map();
   if (!s.actionJournal) s.actionJournal = [];
@@ -841,6 +917,11 @@ export function getStateSnapshot(): SystemStateSnapshot {
     ({ privkey: _privkey, ...profile }) => profile
   );
 
+  const usageRecord: Record<string, PassportUsage> = {};
+  for (const [id, usage] of s.passportUsage.entries()) {
+    usageRecord[id] = { ...usage };
+  }
+
   return {
     root_principal: s.root.principal,
     root_pubkey: s.root.pubkey,
@@ -853,6 +934,13 @@ export function getStateSnapshot(): SystemStateSnapshot {
       pagos_balance_cents: s.vault.pagos_balance_cents,
       pagos_spent_cents: s.vault.pagos_spent_cents,
       mock_mode: s.vault.mock_mode,
+      connected_services: {
+        github: Boolean(s.vault.github_token) && !s.vault.mock_mode,
+        slack: Boolean(getServiceToken("slack")),
+        linear: Boolean(getServiceToken("linear")),
+        vercel: Boolean(getServiceToken("vercel")),
+        pagos: true,
+      },
     },
     agents: publicAgents,
     passports: Array.from(s.passports.values()).map((p) =>
@@ -860,6 +948,9 @@ export function getStateSnapshot(): SystemStateSnapshot {
     ),
     traces: [...s.traces],
     pending_approval_trace_ids: [...s.pendingApprovals.keys(), ...s.pendingPassports.keys()],
+    passport_usage: usageRecord,
+    tainted_passport_ids: Array.from(s.passportTaints.keys()),
+    catalog: listCatalogActions(),
     roles: Array.from(s.roles.values()),
     humans: Array.from(s.humans.values()),
     connected_cimd_clients: Array.from(s.connectedCimdClients.values()),
@@ -936,14 +1027,9 @@ function syncAgentFromRoles(agent: StoredAgent, roles: ReadonlyMap<string, Agent
   const roleIds = getAgentRoleIds(agent);
   if (roleIds.length === 0) return;
 
-  const effective = composeRolePermissions({
-    principalId: agent.agent_id,
-    principalType: agent.is_sub_agent ? "sub_agent" : "agent",
-    roleIds,
-    rolesRegistry: roles,
-    ceilingOverride: agent.ceiling_override,
-  });
-  agent.ceiling_scope = effective.ceiling_scope;
+  const effective = effectivePermissionsOf(agent, roles);
+  // Limits a person set for this agent stay as they are when its role is edited.
+  if (!agent.ceiling_custom) agent.ceiling_scope = effective.ceiling_scope;
   agent.role_ids = roleIds;
   const primaryGrant = roleIds.find((id) => {
     const r = roles.get(id);
@@ -1097,7 +1183,8 @@ export function setRoleActive(
 
 export function deleteRole(roleId: string): boolean {
   const s = getStore();
-  if (!s.roles.has(roleId)) return false;
+  const role = s.roles.get(roleId);
+  if (!role) return false;
   s.roles.delete(roleId);
   for (const agent of s.agents.values()) {
     const current = getAgentRoleIds(agent);
@@ -1105,6 +1192,8 @@ export function deleteRole(roleId: string): boolean {
       const remaining = current.filter((id) => id !== roleId);
       agent.role_ids = remaining;
       agent.role_id = remaining[0];
+      // Taking away what a role grants also takes away limits that were set on top of it.
+      if ((role.mode ?? "grant") === "grant" || remaining.length === 0) agent.ceiling_custom = false;
       if (remaining.length > 0) {
         syncAgentFromRoles(agent, s.roles);
       } else {
@@ -1134,13 +1223,7 @@ export function getAgentEffectivePermissions(
   const s = getStore();
   const agent = s.agents.get(agentId);
   if (!agent) return undefined;
-  return composeRolePermissions({
-    principalId: agent.agent_id,
-    principalType: agent.is_sub_agent ? "sub_agent" : "agent",
-    roleIds: getAgentRoleIds(agent),
-    rolesRegistry: s.roles,
-    ceilingOverride: agent.ceiling_override,
-  });
+  return effectivePermissionsOf(agent, s.roles);
 }
 
 export function assignAgentRoles(
@@ -1183,77 +1266,30 @@ export function assignAgentRoles(
       input.ceiling_override === null ? undefined : input.ceiling_override;
   }
 
+  const onlyGuardrailToggle =
+    input.role_ids === undefined &&
+    agent.ceiling_custom === true &&
+    [...(input.attach ?? []), ...(input.detach ?? [])].every(
+      (id) => s.roles.get(id)?.mode === "restrict"
+    );
+
   agent.role_ids = nextRoles;
-  agent.role_id = nextRoles[0];
-  if (nextRoles.length > 0) {
-    syncAgentFromRoles(agent, s.roles);
-  } else {
-    agent.ceiling_scope = { ...EMPTY_CAPABILITY_SCOPE };
+  agent.role_id =
+    nextRoles.find((id) => (s.roles.get(id)?.mode ?? "grant") === "grant") ??
+    nextRoles[0];
+  if (!onlyGuardrailToggle) {
+    agent.ceiling_custom = false;
+    if (nextRoles.length > 0) {
+      syncAgentFromRoles(agent, s.roles);
+    } else {
+      agent.ceiling_scope = { ...EMPTY_CAPABILITY_SCOPE };
+    }
   }
   agent.policy_version = (agent.policy_version ?? 1) + 1;
 
-  const effective = composeRolePermissions({
-    principalId: agent.agent_id,
-    principalType: agent.is_sub_agent ? "sub_agent" : "agent",
-    roleIds: nextRoles,
-    rolesRegistry: s.roles,
-    ceilingOverride: agent.ceiling_override,
-  });
+  const effective = effectivePermissionsOf(agent, s.roles);
 
   return { ok: true, agent, effective };
-}
-
-/**
- * A person edits one agent's limits. They are kept with its role, which is what gets enforced:
- * narrower limits sit on top of the role, and wider ones give the agent its own version of it,
- * so other agents that share the role don't change. Fields left out keep their current value.
- */
-export function setAgentLimits(agentId: string, limits: Partial<CapabilityScope>): void {
-  const s = getStore();
-  const agent = s.agents.get(agentId);
-  if (!agent) return;
-  const roleIds = getAgentRoleIds(agent);
-  const grants = roleIds.filter((id) => (s.roles.get(id)?.mode ?? "grant") === "grant");
-  const role = s.roles.get(grants[0] ?? "");
-  if (!role) {
-    agent.ceiling_scope = { ...agent.ceiling_scope, ...limits };
-    return;
-  }
-  const current = composeRolePermissions({
-    principalId: agentId,
-    principalType: agent.is_sub_agent ? "sub_agent" : "agent",
-    roleIds: grants,
-    rolesRegistry: s.roles,
-  });
-  const granted = current.ceiling_scope;
-  const wanted: CapabilityScope = { ...granted, ...limits };
-
-  if (isStrictSubset(wanted, granted).ok) {
-    const changed = (Object.keys(wanted) as (keyof CapabilityScope)[]).filter(
-      (k) => canonicalJson(wanted[k]) !== canonicalJson(granted[k])
-    );
-    agent.ceiling_override = changed.length
-      ? Object.fromEntries(changed.map((k) => [k, wanted[k]]))
-      : undefined;
-  } else {
-    const own = ownRoleId(role.role_id, agentId);
-    agent.ceiling_override = undefined;
-    agent.role_id = own;
-    agent.role_ids = [own, ...roleIds.filter((id) => !grants.includes(id))];
-    upsertRole({
-      ...role,
-      role_id: own,
-      display_name: own === role.role_id ? role.display_name : `${role.display_name} (${agent.display_name})`,
-      ceiling_scope: wanted,
-      capabilities: current.capabilities, // of all its roles, since this one replaces them
-      allowed_child_roles: current.allowed_child_roles,
-      max_ttl_seconds: current.max_ttl_seconds,
-      max_delegation_depth: wanted.max_delegation_depth ?? current.max_delegation_depth,
-      is_custom: true,
-    });
-  }
-  syncAgentFromRoles(agent, s.roles);
-  agent.policy_version = (agent.policy_version ?? 1) + 1;
 }
 
 export function attachRoleToAgent(agentId: string, roleId: string) {
@@ -1314,12 +1350,17 @@ export function upsertCimdAgent(input: {
     : [];
   const mergedRoleIds = Array.from(new Set([input.role_id, ...existingGuardrails]));
 
+  // Connecting again must not drop what a person set for this agent.
+  const keepLimits = existing?.ceiling_custom === true && existing.role_id === input.role_id;
+
   const agent: StoredAgent = {
     agent_id: agentId,
     display_name: `${input.client_name} (${input.domain})`,
     pubkey: input.pubkey ?? generatedKeys.pubkey,
     privkey: input.pubkey ? "" : generatedKeys.privkey,
-    ceiling_scope: input.ceiling_scope,
+    ceiling_scope: keepLimits ? existing.ceiling_scope : input.ceiling_scope,
+    ceiling_custom: keepLimits || undefined,
+    house_rules: existing?.house_rules,
     role_id: input.role_id,
     role_ids: mergedRoleIds,
     status: existing?.status ?? "ACTIVE",
@@ -1368,11 +1409,103 @@ export function getStoredAgent(agentId: string): StoredAgent | undefined {
   return getStore().agents.get(agentId);
 }
 
+export function registerAgent(input: CreateAgentInput): {
+  ok: true;
+  agent: AgentProfile;
+  generated_privkey?: string;
+} | {
+  ok: false;
+  error: string;
+} {
+  const s = getStore();
+  const id = input.agent_id.trim().toLowerCase();
+  if (s.agents.has(id)) {
+    return { ok: false, error: `Agent '${id}' already exists` };
+  }
+
+  const roleId = input.role_id ?? "observer";
+  const role = s.roles.get(roleId);
+  if (input.role_id && !role) {
+    return { ok: false, error: `Unknown role '${input.role_id}'` };
+  }
+
+  let pubkey = input.pubkey?.trim() ?? "";
+  let privkey = "";
+  let generatedPrivkey: string | undefined;
+  if (!pubkey) {
+    const keys = generateAgentKeypair();
+    pubkey = keys.pubkey;
+    privkey = keys.privkey;
+    generatedPrivkey = keys.privkey;
+  }
+
+  const ceilingScope: CapabilityScope =
+    input.ceiling_scope ??
+    (role
+      ? {
+          ...role.ceiling_scope,
+          providers: [...role.ceiling_scope.providers],
+          actions: [...role.ceiling_scope.actions],
+          allowed_resources: [...role.ceiling_scope.allowed_resources],
+        }
+      : { ...EMPTY_CAPABILITY_SCOPE });
+
+  const cleanRules = Array.from(
+    new Set(
+      (input.house_rules ?? [])
+        .map((r) => r.trim().replace(/\s+/g, " "))
+        .filter(Boolean)
+    )
+  );
+
+  const stored: StoredAgent = {
+    agent_id: id,
+    display_name: input.display_name.trim(),
+    pubkey,
+    privkey,
+    role_id: role?.role_id,
+    role_ids: role ? [role.role_id] : [],
+    status: "ACTIVE",
+    policy_version: 1,
+    auth_method: "ed25519",
+    ceiling_scope: ceilingScope,
+    ceiling_custom: Boolean(input.ceiling_scope),
+    ...(cleanRules.length > 0 ? { house_rules: cleanRules } : {}),
+  };
+  s.agents.set(id, stored);
+
+  const { privkey: _priv, ...publicProfile } = stored;
+  return {
+    ok: true,
+    agent: publicProfile,
+    ...(generatedPrivkey ? { generated_privkey: generatedPrivkey } : {}),
+  };
+}
+
+export function updateAgentHouseRules(
+  agentId: string,
+  houseRules: readonly string[]
+): StoredAgent | undefined {
+  const agent = getStore().agents.get(agentId);
+  if (!agent) return undefined;
+  const cleaned = Array.from(
+    new Set(
+      houseRules
+        .map((r) => r.trim().replace(/\s+/g, " "))
+        .filter(Boolean)
+    )
+  );
+  agent.house_rules = cleaned;
+  agent.policy_version = (agent.policy_version ?? 1) + 1;
+  return agent;
+}
+
 export function registerSubAgent(
   subAgentId: string,
   displayName: string,
   ceiling: CapabilityScope,
-  roleIds?: string[]
+  roleIds?: string[],
+  pubkey?: string
 ): StoredAgent {
   const s = getStore();
   const existing = s.agents.get(subAgentId);
@@ -1381,13 +1514,20 @@ export function registerSubAgent(
   if (existing) {
     existing.ceiling_scope = ceiling;
     existing.ceiling_override = ceiling;
+    if (pubkey?.trim()) {
+      existing.pubkey = pubkey.trim();
+      existing.privkey = "";
+    }
     if (roleIds && roleIds.length > 0) {
       existing.role_ids = roleIds;
       existing.role_id = roleIds[0];
     }
     return existing;
   }
-  const keys = generateAgentKeypair();
+  const hasExternalKey = Boolean(pubkey?.trim());
+  const keys = hasExternalKey
+    ? { pubkey: pubkey!.trim(), privkey: "" }
+    : generateAgentKeypair();
   const agent: StoredAgent = {
     agent_id: subAgentId,
     display_name: displayName,
@@ -1813,6 +1953,49 @@ export function creditPagosBalance(amount_cents: number): {
   return { ok: true, remaining_cents: v.pagos_balance_cents };
 }
 
+/**
+ * Records untrusted external content read through the Vault proxy under `passportId`
+ * so subsequent mutating/spend actions are automatically scanned by the semantic judge
+ * even if the agent omits `untrusted_context`.
+ */
+export function recordPassportTaint(
+  passportId: string,
+  source: string,
+  excerpt: string
+): void {
+  const trimmed = excerpt.trim();
+  if (!trimmed) return;
+  const s = getStore();
+  const list = s.passportTaints.get(passportId) ?? [];
+  list.push({
+    source,
+    excerpt: trimmed.slice(0, 4000),
+    recorded_at: Date.now(),
+  });
+  // Keep latest 5 external reads per passport to bound memory
+  if (list.length > 5) list.splice(0, list.length - 5);
+  s.passportTaints.set(passportId, list);
+}
+
+/**
+ * Returns any server-recorded untrusted read excerpts for `passport` and its ancestors.
+ */
+export function getPassportTaint(passport: AgentPassport): PassportTaintRecord[] {
+  const s = getStore();
+  const out: PassportTaintRecord[] = [];
+  const visited = new Set<string>();
+  let current: AgentPassport | undefined = passport;
+  while (current && !visited.has(current.passport_id)) {
+    visited.add(current.passport_id);
+    const records = s.passportTaints.get(current.passport_id);
+    if (records) out.push(...records);
+    const parentId: string | undefined = current.parent_passport_id;
+    current =
+      current.parent_passport ?? (parentId ? s.passports.get(parentId) : undefined);
+  }
+  return out;
+}
+
 export function updateVaultConfig(input: VaultUpdateInput): SystemStateSnapshot {
   const s = getStore();
   if (input.github_token !== undefined) {
@@ -1830,8 +2013,28 @@ export function updateVaultConfig(input: VaultUpdateInput): SystemStateSnapshot 
   if (input.mock_mode !== undefined) {
     s.vault.mock_mode = input.mock_mode;
   }
+  if (input.service_tokens) {
+    for (const [service, rawToken] of Object.entries(input.service_tokens)) {
+      const trimmed = rawToken.trim();
+      if (trimmed) {
+        s.serviceTokens.set(service.toLowerCase(), trimmed);
+      }
+    }
+  }
   if (input.update_ceiling) {
-    setAgentLimits(input.update_ceiling.agent_id, input.update_ceiling.ceiling_scope);
+    const agent = s.agents.get(input.update_ceiling.agent_id);
+    if (agent) {
+      agent.ceiling_scope = input.update_ceiling.ceiling_scope;
+      agent.ceiling_custom = true;
+      agent.ceiling_override = undefined;
+      agent.policy_version = (agent.policy_version ?? 1) + 1;
+    }
+  }
+  if (input.update_house_rules) {
+    updateAgentHouseRules(
+      input.update_house_rules.agent_id,
+      input.update_house_rules.house_rules
+    );
   }
   return getStateSnapshot();
 }
@@ -1857,9 +2060,12 @@ const TOKEN_ENV: Record<string, string> = {
 
 // Vault only. Empty means the service is simulated.
 export function getServiceToken(service: string): string {
-  const v = getStore().vault;
-  if (v.mock_mode) return "";
-  return service === "github" ? v.github_token : (process.env[TOKEN_ENV[service] ?? ""]?.trim() ?? "");
+  const s = getStore();
+  if (s.vault.mock_mode) return "";
+  if (service === "github") return s.vault.github_token;
+  const stored = s.serviceTokens.get(service.toLowerCase());
+  if (stored) return stored;
+  return process.env[TOKEN_ENV[service] ?? ""]?.trim() ?? "";
 }
 
 export function debitPagosBalance(amount_cents: number): {

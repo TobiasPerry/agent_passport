@@ -7,6 +7,7 @@ import {
   getPendingAuthorizationRequest,
 } from "@agent-passport/core/auth/oauth";
 import { getOAuthStore } from "@agent-passport/core/store";
+import { allowLocalhostCimd, getRequestOrigin, isLocalOrigin } from "@/lib/origin";
 import { logChange, requireHuman } from "@/lib/session";
 
 export const runtime = "nodejs";
@@ -29,6 +30,7 @@ const ApproveSchema = z.object({
   request_id: z.string().min(1),
   role_id: z.string().min(1).optional(),
   mandate_intent: z.string().max(500).optional(),
+  consent_token: z.string().min(1).optional(),
 });
 
 const DenySchema = z.object({
@@ -52,6 +54,9 @@ export async function POST(request: Request) {
       ? (body as { action?: unknown }).action
       : undefined;
 
+  const origin = getRequestOrigin(request);
+  const cimdOptions = { allowLocalhost: allowLocalhostCimd(origin) };
+
   try {
     if (action === "create") {
       const parsed = CreateSchema.safeParse(body);
@@ -66,7 +71,7 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      const pending = await createAuthorizationRequest(parsed.data);
+      const pending = await createAuthorizationRequest(parsed.data, cimdOptions);
       return NextResponse.json({
         request_id: pending.request_id,
         client_id: pending.client_id,
@@ -76,6 +81,7 @@ export async function POST(request: Request) {
         resource: pending.resource,
         scope: pending.scope,
         auth_method: pending.cimd.token_endpoint_auth_method,
+        is_dcr: Boolean(pending.is_dcr),
         requested_role: pending.cimd.x_agent_passport?.requested_role,
       });
     }
@@ -93,11 +99,22 @@ export async function POST(request: Request) {
       }
       const person = requireHuman(request, "agent:manage");
       if (person instanceof NextResponse) return person;
+      const configuredAdminKey = process.env.ADMIN_API_KEY?.trim();
+      const providedAdminKey =
+        request.headers.get("x-agent-passport-admin-key")?.trim() ?? "";
+      const hasAdminKey = Boolean(
+        configuredAdminKey && providedAdminKey === configuredAdminKey
+      );
+      const requireConsentToken =
+        !hasAdminKey && (!isLocalOrigin(origin) || Boolean(configuredAdminKey));
+
       const result = approveAuthorizationRequest({
         principal_id: person.principal_id,
         request_id: parsed.data.request_id,
         role_id: parsed.data.role_id,
         mandate_intent: parsed.data.mandate_intent,
+        consent_token: parsed.data.consent_token,
+        require_consent_token: requireConsentToken,
       });
       return NextResponse.json(result);
     }

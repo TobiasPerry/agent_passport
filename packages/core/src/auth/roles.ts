@@ -49,12 +49,6 @@ export function getAgentRoleIds(
   return unique(ids);
 }
 
-/** One agent's own version of a role, made when a person gives it more than the shared role. */
-export function ownRoleId(roleId: string, agentId: string): string {
-  const suffix = `--${agentId.replace(/[^A-Za-z0-9_-]/g, "-")}`;
-  return roleId.endsWith(suffix) ? roleId : roleId + suffix;
-}
-
 /**
  * Resolves the effective authority capabilities for a single role, inferring
  * sensible least-privilege defaults for preset AgentRoles that omit `capabilities`.
@@ -310,6 +304,8 @@ export function composeRolePermissions(input: {
   roleIds: readonly string[];
   rolesRegistry: ReadonlyMap<string, AgentRole>;
   ceilingOverride?: Partial<CapabilityScope>;
+  /** Limits a person set for this agent. They replace the ones its grant roles give, not the guardrails. */
+  customCeiling?: CapabilityScope;
 }): EffectivePermissions {
   const requestedIds = unique(input.roleIds.map((r) => r.trim()).filter(Boolean));
   const activeRoles: AgentRole[] = [];
@@ -332,6 +328,10 @@ export function composeRolePermissions(input: {
     grantRoles.flatMap((r) => getRoleCapabilities(r))
   );
   let ceilingScope = unionGrantScopes(grantRoles.map((r) => r.ceiling_scope));
+  // With every grant role switched off, the agent can do nothing, whatever its own limits say.
+  if (input.customCeiling && (grantRoles.length > 0 || requestedIds.length === 0)) {
+    ceilingScope = { ...input.customCeiling };
+  }
   let allowedChildRoles = unique(
     grantRoles.flatMap((r) => r.allowed_child_roles ?? [])
   );
@@ -456,4 +456,19 @@ export function hasAuthorityCapability(
     effective.capabilities.includes("*") ||
     effective.capabilities.includes(required)
   );
+}
+
+/** What an agent may do right now. Every check and every screen gets it from here. */
+export function effectivePermissionsOf(
+  agent: AgentProfile,
+  rolesRegistry: ReadonlyMap<string, AgentRole>
+): EffectivePermissions {
+  return composeRolePermissions({
+    principalId: agent.agent_id,
+    principalType: agent.is_sub_agent ? "sub_agent" : "agent",
+    roleIds: getAgentRoleIds(agent),
+    rolesRegistry,
+    ceilingOverride: agent.ceiling_override,
+    customCeiling: agent.ceiling_custom ? agent.ceiling_scope : undefined,
+  });
 }

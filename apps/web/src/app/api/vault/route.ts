@@ -29,13 +29,17 @@ export async function POST(request: Request) {
     );
   }
 
-  const { update_ceiling, ...settings } = parsed.data;
+  const { update_ceiling, update_house_rules, ...settings } = parsed.data;
   updateVaultConfig(parsed.data);
   if (Object.keys(settings).length) {
     logChange(person, "vault:update", "vault", `Changed ${Object.keys(settings).join(", ")}`);
   }
   if (update_ceiling) {
     logChange(person, "agent:set_limits", update_ceiling.agent_id, `Changed the limits of '${update_ceiling.agent_id}'`);
+  }
+  if (update_house_rules) {
+    const { agent_id, house_rules } = update_house_rules;
+    logChange(person, "agent:set_rules", agent_id, `House rules of '${agent_id}' are now: ${house_rules.join(" | ") || "none"}`);
   }
   return NextResponse.json(getStateSnapshot());
 }

@@ -7,9 +7,17 @@ import {
   Loader2,
   Snowflake,
 } from "lucide-react";
-import type { AgentPassport } from "@agent-passport/contracts";
+import type { AgentPassport, UpstreamMcpServerSummary } from "@agent-passport/contracts";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { ApLogo, EPassportChipIcon } from "@/components/ApLogo";
+import {
+  builtInActionsFor,
+  cleanToolDescription,
+  describeAction,
+  grantedSystemsFor,
+  toolLabel,
+  type GrantedSystem,
+} from "@/lib/upstreamGrants";
 
 // OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
 
@@ -19,10 +27,13 @@ interface PassportBookletProps {
   issuerName: string;
   rootPrincipal: string;
   isSubPass: boolean;
+  isTainted?: boolean;
   now: number;
   revoking: boolean;
+  /** Connected systems in the Vault (upstream MCP servers). */
+  upstreams?: UpstreamMcpServerSummary[];
   onInspect: (passport: AgentPassport) => void;
-  onRevoke: (passportId: string) => Promise<void>;
+  onRevoke: (passportId: string, rollback?: boolean) => Promise<void>;
 }
 
 function formatUsd(cents: number): string {
@@ -136,8 +147,10 @@ export function PassportBooklet({
   issuerName,
   rootPrincipal,
   isSubPass,
+  isTainted = false,
   now,
   revoking,
+  upstreams = [],
   onInspect,
   onRevoke,
 }: PassportBookletProps) {
@@ -179,6 +192,9 @@ export function PassportBooklet({
     passport.scope.providers.includes("pagos") &&
     passport.scope.actions.includes("pagos:pay") &&
     passport.scope.max_spend_cents > 0;
+
+  const grantedSystems = grantedSystemsFor(passport, upstreams);
+  const builtInActions = builtInActionsFor(passport);
 
   const primaryResource = passport.scope.allowed_resources[0] ?? "Scoped repo";
   const cleanHolder = holderName.split("—")[0].split("·")[0].trim();
@@ -522,6 +538,21 @@ export function PassportBooklet({
                       </div>
                     )}
 
+                    {grantedSystems.map((g, i) => (
+                      <div
+                        key={g.upstream.upstream_id}
+                        className={`${i % 2 === 0 ? "-rotate-1" : "rotate-1"} rounded-[6px] border border-white/45 bg-white/[0.03] px-2.5 py-1.5 font-mono text-[#ececee] outline outline-1 outline-dashed outline-white/20 -outline-offset-4`}
+                      >
+                        <div className="text-[7.5px] tracking-[0.14em] opacity-75">SYSTEM VISA</div>
+                        <div className="mt-0.5 max-w-[140px] truncate text-[10.5px] font-semibold tracking-[0.05em]">
+                          {g.upstream.display_name.toUpperCase()}
+                        </div>
+                        <div className="mt-0.5 text-[8px] tracking-[0.06em] opacity-75">
+                          {g.tools.length} TOOL{g.tools.length === 1 ? "" : "S"} · VIA VAULT
+                        </div>
+                      </div>
+                    ))}
+
                     <div className="rotate-6 flex h-[68px] w-[68px] flex-col items-center justify-center rounded-full border border-white/40 bg-white/[0.03] p-1 text-center font-mono text-[#e4e4e7] outline outline-1 outline-dashed outline-white/20 -outline-offset-4">
                       <span className="text-[7px] tracking-[0.1em] opacity-75">
                         VAULT
@@ -547,6 +578,12 @@ export function PassportBooklet({
         </div>
       </div>
 
+      <VisaList
+        builtInActions={builtInActions}
+        grantedSystems={grantedSystems}
+        suspended={isFrozenOrRevoked || isExpired}
+      />
+
       {/* Action row (light page chrome) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -569,25 +606,107 @@ export function PassportBooklet({
           </button>
         </div>
 
-        <button
-          type="button"
-          disabled={isFrozenOrRevoked || isExpired || revoking}
-          onClick={() => onRevoke(passport.passport_id)}
-          className="inline-flex items-center gap-1.5 rounded-[9px] border border-block-line bg-canvas px-3 py-1.5 text-[13px] font-medium text-block transition-colors hover:bg-block-soft disabled:cursor-not-allowed disabled:border-line disabled:bg-surface disabled:text-faint"
-        >
-          {revoking ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Snowflake className="h-3.5 w-3.5" />
+        <div className="flex flex-wrap items-center gap-2">
+          {isTainted && isActive && (
+            <span className="rounded-full bg-ask-soft px-2.5 py-1 text-[11.5px] font-medium text-ask-ink">
+              Tainted read tracked
+            </span>
           )}
-          <span>
-            {isQuarantined
-              ? "Auto-frozen"
-              : isRevoked
-                ? "Frozen"
-                : "Freeze passport"}
-          </span>
-        </button>
+          <button
+            type="button"
+            disabled={isFrozenOrRevoked || isExpired || revoking}
+            onClick={() => onRevoke(passport.passport_id, false)}
+            className="inline-flex items-center gap-1.5 rounded-[9px] border border-block-line bg-canvas px-3 py-1.5 text-[13px] font-medium text-block transition-colors hover:bg-block-soft disabled:cursor-not-allowed disabled:border-line disabled:bg-surface disabled:text-faint"
+          >
+            {revoking ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Snowflake className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {isQuarantined
+                ? "Auto-frozen"
+                : isRevoked
+                  ? "Frozen"
+                  : "Freeze"}
+            </span>
+          </button>
+          {isActive && (
+            <button
+              type="button"
+              disabled={revoking}
+              onClick={() => onRevoke(passport.passport_id, true)}
+              className="inline-flex items-center gap-1.5 rounded-[9px] bg-block px-3 py-1.5 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              title="Revoke passport subtree AND refund/close reversible actions"
+            >
+              <span>Freeze &amp; Undo</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Light panel under the spread: every visa on this passport, built-in services and connected systems side by side. */
+function VisaList({
+  builtInActions,
+  grantedSystems,
+  suspended,
+}: {
+  builtInActions: string[];
+  grantedSystems: GrantedSystem[];
+  suspended: boolean;
+}) {
+  const builtInByService = new Map<string, string[]>();
+  for (const action of builtInActions) {
+    const { service, label } = describeAction(action);
+    builtInByService.set(service, [...(builtInByService.get(service) ?? []), label]);
+  }
+  if (builtInByService.size === 0 && grantedSystems.length === 0) return null;
+
+  const groupClass = "rounded-[10px] border border-line bg-canvas px-3.5 py-3";
+  return (
+    <div className={`rounded-[12px] bg-surface p-3 ${suspended ? "opacity-60" : ""}`}>
+      <div className="flex items-center justify-between px-0.5 pb-2.5">
+        <span className="text-[12px] font-medium uppercase tracking-[0.08em] text-muted">Visas</span>
+        {suspended && <span className="text-[12px] text-muted">Not usable while this passport is inactive</span>}
+      </div>
+      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+        {[...builtInByService.entries()].map(([service, labels]) => (
+          <div key={service} className={groupClass}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13.5px] font-semibold text-ink">{service}</span>
+              <span className="text-[11.5px] text-faint">Built in</span>
+            </div>
+            <ul className="mt-1.5 flex flex-wrap gap-1.5">
+              {labels.map((l) => (
+                <li key={l} className="rounded-full bg-surface px-2 py-0.5 text-[12px] text-ink">
+                  {l}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+        {grantedSystems.map((g) => (
+          <div key={g.upstream.upstream_id} className={groupClass}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-[13.5px] font-semibold text-ink">{g.upstream.display_name}</span>
+              <span className="shrink-0 font-mono text-[11px] text-faint">{g.upstream.domain}</span>
+            </div>
+            <ul className="mt-1.5 flex flex-wrap gap-1.5">
+              {g.tools.map((t) => (
+                <li
+                  key={t.name}
+                  title={cleanToolDescription(t.description)}
+                  className="rounded-full bg-surface px-2 py-0.5 text-[12px] text-ink"
+                >
+                  {toolLabel(t.name)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
       </div>
     </div>
   );

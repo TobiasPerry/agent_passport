@@ -2,6 +2,7 @@
 
 // OWNED BY: DEV 3 (see DEV3_MISSION_CONTROL.md)
 // Custom geometric AP (Agent Passport) monogram and official passport symbols.
+import { useId } from "react";
 
 interface ApLogoProps {
   className?: string;
@@ -16,7 +17,8 @@ export function ApLogo({
   tone = "gold",
   withSeal = false,
 }: ApLogoProps) {
-  const gradId = `ap-foil-${tone}-${withSeal ? "seal" : "mark"}`;
+  const uid = useId();
+  const gradId = `ap-foil-${tone}-${withSeal ? "seal" : "mark"}-${uid}`;
 
   const stops =
     tone === "silver"

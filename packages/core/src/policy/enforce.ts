@@ -19,7 +19,7 @@ import {
   isChainActive,
   recordDenialStrike,
 } from "../store";
-import { composeRolePermissions, getAgentRoleIds, ownRoleId } from "../auth/roles";
+import { effectivePermissionsOf, getAgentRoleIds } from "../auth/roles";
 
 // ============================================================================
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
@@ -344,10 +344,7 @@ export function evaluateDeterministicPolicy(
 
       // Verify stamped roles at mint time have not been detached, deactivated, or version-revoked
       for (const stampedRoleId of stampedRoles) {
-        if (
-          !assignedRoleIds.includes(stampedRoleId) &&
-          !assignedRoleIds.includes(ownRoleId(stampedRoleId, agent.agent_id))
-        ) {
+        if (!assignedRoleIds.includes(stampedRoleId)) {
           denyReasons.push(
             `Role '${stampedRoleId}' was removed from agent '${agent.agent_id}' (invalidating '${node.passport_id}')`
           );
@@ -371,25 +368,20 @@ export function evaluateDeterministicPolicy(
         }
       }
 
-      // Re-evaluate live stacked roles (grant union + restrict guardrails)
-      if (assignedRoleIds.length > 0) {
-        const liveEffective = composeRolePermissions({
-          principalId: agent.agent_id,
-          principalType: agent.is_sub_agent ? "sub_agent" : "agent",
-          roleIds: assignedRoleIds,
-          rolesRegistry: rolesMap,
-          ceilingOverride: agent.ceiling_override,
-        });
-        const liveScope = liveEffective.ceiling_scope;
+      // Re-evaluate live limits: the roles, or the ones a person set for this agent, plus guardrails
+      if (assignedRoleIds.length > 0 || agent.ceiling_custom) {
+        const live = effectivePermissionsOf(agent, rolesMap);
+        const liveScope = live.ceiling_scope;
+        const activeRoleLabels = live.active_roles;
 
         if (!liveScope.providers.includes(req.provider)) {
           denyReasons.push(
-            `Provider '${req.provider}' is no longer permitted by agent '${agent.agent_id}' live roles [${liveEffective.active_roles.join(", ") || "none"}]`
+            `Provider '${req.provider}' is no longer permitted by agent '${agent.agent_id}' live policy [${activeRoleLabels.join(", ") || "none"}]`
           );
         }
         if (!isActionAllowed(req.action, liveScope.actions)) {
           denyReasons.push(
-            `Action '${req.action}' is no longer permitted by agent '${agent.agent_id}' live roles [${liveEffective.active_roles.join(", ") || "none"}]`
+            `Action '${req.action}' is no longer permitted by agent '${agent.agent_id}' live policy [${activeRoleLabels.join(", ") || "none"}]`
           );
         }
         if (
@@ -397,7 +389,7 @@ export function evaluateDeterministicPolicy(
           !liveScope.allowed_resources.includes(req.resource)
         ) {
           denyReasons.push(
-            `Resource '${req.resource}' is outside agent '${agent.agent_id}' live role resources`
+            `Resource '${req.resource}' is outside agent '${agent.agent_id}' live policy resources`
           );
         }
         if (

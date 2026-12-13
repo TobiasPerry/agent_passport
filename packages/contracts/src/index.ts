@@ -233,6 +233,8 @@ export const AgentProfileSchema = z.object({
   display_name: z.string(),
   pubkey: z.string(), // Ed25519 public key (base64) — NEVER include privkey
   ceiling_scope: CapabilityScopeSchema,
+  ceiling_custom: z.boolean().optional(), // true when user explicitly customized ceiling_scope
+  house_rules: z.array(z.string()).optional(), // Plain-language rules signed into passports & enforced by Jev
   is_sub_agent: z.boolean().optional(),
   role_id: z.string().optional(),
   role_ids: z.array(z.string()).optional(), // Stackable granular + guardrail roles
@@ -253,6 +255,7 @@ export interface AgentPassport {
   subject_agent_id: string;
   subject_pubkey: string;
   mandate_intent: string; // Signed trusted user/parent intent
+  house_rules?: string[]; // Signed plain-language constraints inherited monotonically by sub-agents
   scope: CapabilityScope;
   issued_at: number;
   expires_at: number;
@@ -275,6 +278,7 @@ export const AgentPassportSchema: z.ZodType<AgentPassport> = z.lazy(() =>
     subject_agent_id: z.string(),
     subject_pubkey: z.string(),
     mandate_intent: z.string(),
+    house_rules: z.array(z.string()).optional(),
     scope: CapabilityScopeSchema,
     issued_at: z.number(),
     expires_at: z.number(),
@@ -410,8 +414,17 @@ export const VaultSummarySchema = z.object({
   pagos_balance_cents: z.number().int(),
   pagos_spent_cents: z.number().int(),
   mock_mode: z.boolean(),
+  connected_services: z.record(z.boolean()).optional(),
 });
 export type VaultSummary = z.infer<typeof VaultSummarySchema>;
+
+export const CatalogActionSummarySchema = z.object({
+  action: z.string().min(1),
+  provider: ProviderSchema,
+  kind: z.enum(["read", "publish", "change", "spend"]),
+  description: z.string(),
+});
+export type CatalogActionSummary = z.infer<typeof CatalogActionSummarySchema>;
 
 export const UpstreamMcpToolSchema = z.object({
   name: z.string().min(1),
@@ -447,6 +460,9 @@ export const SystemStateSnapshotSchema = z.object({
   passports: z.array(AgentPassportSchema),
   traces: z.array(TraceEventSchema), // Newest first
   pending_approval_trace_ids: z.array(z.string()),
+  passport_usage: z.record(PassportUsageSchema).optional(),
+  tainted_passport_ids: z.array(z.string()).optional(),
+  catalog: z.array(CatalogActionSummarySchema).optional(),
   roles: z.array(AgentRoleSchema).optional(),
   humans: z.array(HumanPrincipalSchema).optional(),
   connected_cimd_clients: z.array(ConnectedCimdClientSchema).optional(),
@@ -473,8 +489,12 @@ export const PassportDelegateInputSchema = z.object({
   parent_passport_id: z.string().min(1),
   sub_agent_id: z.string().min(1),
   sub_agent_name: z.string().optional(),
+  /** Optional caller-supplied Ed25519 SPKI base64 pubkey so external orchestrators hold the worker's privkey locally. */
+  sub_agent_pubkey: z.string().min(1).optional(),
   task: z.string().min(1),
   requested_scope: CapabilityScopeSchema.partial().optional(),
+  /** Additional plain-language house rules (monotonically appended to parent's house_rules). */
+  house_rules: z.array(z.string().min(1)).optional(),
   ttl_seconds: z.number().int().positive().max(86400).optional(),
   // Required from agents, over every other field here. See signRequest in core/crypto/passport.
   nonce: z.string().min(1).max(200).optional(),
@@ -483,14 +503,39 @@ export const PassportDelegateInputSchema = z.object({
 });
 export type PassportDelegateInput = z.infer<typeof PassportDelegateInputSchema>;
 
+export const CreateAgentInputSchema = z.object({
+  agent_id: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(
+      /^[a-z0-9][a-z0-9._-]*$/,
+      "agent_id must be lowercase alphanumeric/dot/hyphen/underscore"
+    ),
+  display_name: z.string().min(1).max(120),
+  /** Optional caller-supplied Ed25519 SPKI base64 pubkey; omit to have Authority generate a keypair once. */
+  pubkey: z.string().min(1).optional(),
+  role_id: z.string().min(1).optional(),
+  ceiling_scope: CapabilityScopeSchema.optional(),
+  house_rules: z.array(z.string().min(1)).optional(),
+});
+export type CreateAgentInput = z.infer<typeof CreateAgentInputSchema>;
+
 export const VaultUpdateInputSchema = z.object({
   github_token: z.string().optional(),
   github_default_repo: z.string().optional(),
   mock_mode: z.boolean().optional(),
+  service_tokens: z.record(z.string()).optional(),
   update_ceiling: z
     .object({
       agent_id: z.string(),
       ceiling_scope: CapabilityScopeSchema,
+    })
+    .optional(),
+  update_house_rules: z
+    .object({
+      agent_id: z.string(),
+      house_rules: z.array(z.string()),
     })
     .optional(),
 });
@@ -648,6 +693,7 @@ export const PassportManifestAgentSchema = z.object({
   display_name: z.string().min(1).max(120).optional(),
   role: z.string().min(1).optional(),
   roles: z.array(z.string().min(1)).optional(),
+  house_rules: z.array(z.string().min(1)).optional(),
   cimd_client_id: z.string().url().optional(),
 });
 export type PassportManifestAgent = z.infer<typeof PassportManifestAgentSchema>;

@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { ExecutionRequest, ExecutionResult, TraceEvent, Verdict } from "@agent-passport/contracts";
+import { actionDef } from "../catalog";
 import { checkQuotas, evaluateDeterministicPolicy, type DeterministicPolicyResult } from "../policy/enforce";
 import {
   appendTrace,
+  getPassportTaint,
   getPendingApproval,
   getRootKeys,
   isChainActive,
   popPendingApproval,
   quarantinePassport,
   recordApprovalVote,
+  recordPassportTaint,
   recordPassportUsage,
   releasePassportUsage,
   savePendingApproval,
@@ -66,7 +69,7 @@ async function run(req: ExecutionRequest, policy: DeterministicPolicyResult): Pr
 
 async function callVault(req: ExecutionRequest, policy: DeterministicPolicyResult): Promise<ExecutionResult> {
   try {
-    return await executeVaultAction({
+    const result = await executeVaultAction({
       provider: req.provider,
       action: req.action,
       resource: req.resource,
@@ -80,9 +83,20 @@ async function callVault(req: ExecutionRequest, policy: DeterministicPolicyResul
         root_principal: getRootKeys().principal,
       },
     });
+    rememberOutsideContent(req, policy, result);
+    return result;
   } catch (e) {
     return { ok: false, summary: `Execution threw: ${e instanceof Error ? e.message : String(e)}` };
   }
+}
+
+/** What came back from outside, kept so the judge sees it when this passport acts later. */
+function rememberOutsideContent(req: ExecutionRequest, policy: DeterministicPolicyResult, execution: ExecutionResult) {
+  if (!execution.ok || policy.dry_run) return;
+  if (actionDef(req.action)?.kind !== "read" && req.provider !== "mcp") return;
+  const data = execution.data && Object.keys(execution.data).length ? JSON.stringify(execution.data) : "";
+  const text = [execution.summary, data].filter(Boolean).join("\n").slice(0, 4000);
+  recordPassportTaint(req.passport.passport_id, `${req.action}@${req.resource}`, text);
 }
 
 /**
@@ -111,15 +125,28 @@ export async function verifyAndExecute(
 
   let root = p;
   while (root.parent_passport) root = root.parent_passport;
+
+  // Proxy-side session taint tracking: even if a hijacked agent omits `untrusted_context`,
+  // any untrusted external data previously read through the Vault is automatically fed to Jev!
+  const isRead = actionDef(req.action)?.kind === "read";
+  const sessionTaints = !isRead || (req.amount_cents ?? 0) > 0 ? getPassportTaint(p) : [];
+  const taintContext = sessionTaints
+    .map((t) => `[Vault Proxy Taint from ${t.source}]: ${t.excerpt}`)
+    .join("\n\n");
+  const combinedUntrustedContext = [req.untrusted_context?.trim(), taintContext]
+    .filter(Boolean)
+    .join("\n\n") || undefined;
+
   const semantic = await judgeAction({
     task: p.mandate_intent,
     root_task: root === p ? undefined : root.mandate_intent,
+    house_rules: p.house_rules,
     provider: req.provider,
     action: req.action,
     resource: req.resource,
     amount_cents: req.amount_cents ?? 0,
     params: req.params,
-    untrusted_context: req.untrusted_context,
+    untrusted_context: combinedUntrustedContext,
   });
 
   const final = strictest(policy.verdict, semantic.verdict);

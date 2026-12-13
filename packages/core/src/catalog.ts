@@ -1,3 +1,4 @@
+import type { CatalogActionSummary } from "@agent-passport/contracts";
 import { z } from "zod";
 
 // ============================================================================
@@ -208,4 +209,187 @@ export function catalogCheck(req: {
   if (extra?.deny) deny.push(extra.deny);
   if (extra?.human) human.push(extra.human);
   return { deny, malformed, human };
+}
+
+/**
+ * Returns serializable metadata for every action in CATALOG so the UI, SDK,
+ * and MCP gateway stay automatically in sync with zero hardcoded drift.
+ */
+export function listCatalogActions(): CatalogActionSummary[] {
+  return Object.entries(CATALOG).map(([action, def]) => ({
+    action,
+    provider: action.split(":")[0],
+    kind: def.kind,
+    description: def.describe,
+  }));
+}
+
+function zodFieldToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
+  const def = schema._def as Record<string, unknown>;
+  const desc = typeof schema.description === "string" ? { description: schema.description } : {};
+  if (schema instanceof z.ZodOptional || schema instanceof z.ZodDefault) {
+    return { ...zodFieldToJsonSchema(def.innerType as z.ZodTypeAny), ...desc };
+  }
+  if (schema instanceof z.ZodEffects) {
+    return { ...zodFieldToJsonSchema(def.schema as z.ZodTypeAny), ...desc };
+  }
+  if (schema instanceof z.ZodString) return { type: "string", ...desc };
+  if (schema instanceof z.ZodNumber) return { type: "number", ...desc };
+  if (schema instanceof z.ZodBoolean) return { type: "boolean", ...desc };
+  if (schema instanceof z.ZodArray) {
+    return {
+      type: "array",
+      items: zodFieldToJsonSchema(def.type as z.ZodTypeAny),
+      ...desc,
+    };
+  }
+  if (schema instanceof z.ZodObject) {
+    const shape = schema.shape as Record<string, z.ZodTypeAny>;
+    const properties: Record<string, unknown> = {};
+    const required: string[] = [];
+    for (const [k, v] of Object.entries(shape)) {
+      properties[k] = zodFieldToJsonSchema(v);
+      if (!(v instanceof z.ZodOptional) && !(v instanceof z.ZodDefault)) {
+        required.push(k);
+      }
+    }
+    return {
+      type: "object",
+      properties,
+      ...(required.length > 0 ? { required } : {}),
+      ...desc,
+    };
+  }
+  return { type: "string", ...desc };
+}
+
+/**
+ * Dynamically converts any CATALOG action into an MCP Tool descriptor.
+ * Preserves ergonomic resource aliases (`repo` for github, `merchant` for pagos)
+ * alongside `resource` so existing MCP clients continue working seamlessly.
+ */
+export function catalogActionToMcpTool(action: string): {
+  name: string;
+  provider: string;
+  action: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+} | undefined {
+  const def = actionDef(action);
+  if (!def) return undefined;
+  const provider = action.split(":")[0];
+  const name = action.replace(":", "_");
+  const baseSchema = zodFieldToJsonSchema(def.params);
+  const properties: Record<string, unknown> = {
+    ...((baseSchema.properties as Record<string, unknown>) ?? {}),
+  };
+  const required = new Set<string>(
+    Array.isArray(baseSchema.required) ? (baseSchema.required as string[]) : []
+  );
+
+  if (provider === "github") {
+    properties.repo = {
+      type: "string",
+      description: "Repository in owner/repo format (defaults to Vault default repo)",
+    };
+  } else if (provider === "pagos") {
+    properties.merchant = {
+      type: "string",
+      description: "Merchant domain, e.g. vercel.com",
+    };
+    properties.amount_cents = {
+      type: "integer",
+      minimum: 1,
+      description: "Amount in USD cents",
+    };
+    required.add("merchant");
+    required.add("amount_cents");
+  } else {
+    properties.resource = {
+      type: "string",
+      description: `Target resource for ${provider} (e.g. ${
+        provider === "slack"
+          ? "slack:#ops"
+          : provider === "linear"
+            ? "linear:ENG"
+            : `${provider}:project`
+      })`,
+    };
+    required.add("resource");
+  }
+
+  properties.untrusted_context = {
+    type: "string",
+    description: "Optional external/untrusted content that motivated this tool call",
+  };
+
+  return {
+    name,
+    provider,
+    action,
+    description: def.describe,
+    inputSchema: {
+      type: "object",
+      properties,
+      ...(required.size > 0 ? { required: Array.from(required) } : {}),
+    },
+  };
+}
+
+/**
+ * Resolves a built-in MCP tool name (e.g. `github_open_pr`, `slack_post_message`, `pagos_pay`)
+ * into normalized `(provider, action, resource, amount_cents, params)` for `verifyAndExecute`.
+ */
+export function parseBuiltInMcpToolCall(
+  toolName: string,
+  args: Record<string, unknown>,
+  defaultRepo: string
+): {
+  provider: string;
+  action: string;
+  resource: string;
+  amount_cents?: number;
+  params: Record<string, unknown>;
+} | undefined {
+  // Find matching action in CATALOG where action.replace(":", "_") === toolName
+  const matchedAction = Object.keys(CATALOG).find(
+    (a) => a.replace(":", "_") === toolName
+  );
+  // Keep explicit support for github_delete_repo so escalation demos return clear policy denials
+  const action =
+    matchedAction ?? (toolName === "github_delete_repo" ? "github:delete_repo" : undefined);
+  if (!action) return undefined;
+
+  const provider = action.split(":")[0];
+  const params: Record<string, unknown> = { ...args };
+  let resource = "";
+  let amount_cents: number | undefined;
+
+  if (provider === "github") {
+    const rawRepo =
+      (typeof args.repo === "string" && args.repo.trim()) ||
+      (typeof args.resource === "string" && args.resource.trim()) ||
+      defaultRepo;
+    resource = rawRepo;
+    delete params.repo;
+    delete params.resource;
+  } else if (provider === "pagos") {
+    resource =
+      (typeof args.merchant === "string" && args.merchant.trim()) ||
+      (typeof args.resource === "string" && args.resource.trim()) ||
+      "unknown-merchant";
+    amount_cents =
+      typeof args.amount_cents === "number" ? args.amount_cents : undefined;
+    delete params.merchant;
+    delete params.resource;
+    delete params.amount_cents;
+  } else {
+    const rawRes =
+      (typeof args.resource === "string" && args.resource.trim()) || "";
+    resource = rawRes.includes(":") ? rawRes : rawRes ? `${provider}:${rawRes}` : "";
+    delete params.resource;
+  }
+
+  delete params.untrusted_context;
+  return { provider, action, resource, amount_cents, params };
 }

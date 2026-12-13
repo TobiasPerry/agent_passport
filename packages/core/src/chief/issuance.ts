@@ -168,10 +168,35 @@ async function proposeScope(task: string, ceiling: CapabilityScope) {
   const allowed_resources: string[] = [];
   let max_spend_cents = 0;
 
-  for (const service of providersOf(actions).filter((s) => s !== "pagos")) {
+  for (const service of providersOf(actions).filter((s) => s !== "pagos" && s !== "mcp")) {
     const own = ceiling.allowed_resources.filter((r) => serviceOf(r) === service);
     const named = own.filter((r) => task.toLowerCase().includes(r.replace(`${service}:`, "").toLowerCase()));
     allowed_resources.push(...(named.length ? named : own));
+  }
+  // Support downstream MCP upstreams declared in the agent's ceiling (e.g. mcp:linear:*, mcp:*)
+  if (ceiling.providers.includes("mcp")) {
+    const mcpActions = ceiling.actions.filter((a) => a.startsWith("mcp:"));
+    const lowerTask = task.toLowerCase();
+    const matchedMcp = mcpActions.filter((a) => {
+      if (/\bmcp\b/i.test(task)) return true;
+      const parts = a.split(":");
+      const upstream = parts[1];
+      return Boolean(upstream && upstream !== "*" && lowerTask.includes(upstream.toLowerCase()));
+    });
+    if (matchedMcp.length > 0) {
+      for (const a of matchedMcp) {
+        if (!actions.includes(a)) actions.push(a);
+      }
+      const mcpResources = ceiling.allowed_resources.filter((r) => {
+        if (r === "*") return true;
+        return matchedMcp.some((a) => {
+          const upstream = a.split(":")[1];
+          return upstream === "*" || r.toLowerCase() === upstream?.toLowerCase();
+        });
+      });
+      allowed_resources.push(...(mcpResources.length ? mcpResources : ceiling.allowed_resources));
+      notes.push(`Matched MCP upstream scope: ${matchedMcp.join(", ")}.`);
+    }
   }
   if (actions.includes("pagos:pay")) {
     const merchants = ceiling.allowed_resources.filter((r) => r !== "*" && serviceOf(r) === "pagos");
@@ -298,6 +323,7 @@ function signRoot(
       subject_agent_id: agent.agent_id,
       subject_pubkey: agent.pubkey,
       mandate_intent: draft.task,
+      ...(agent.house_rules?.length && { house_rules: [...agent.house_rules] }),
       scope: draft.scope,
       issued_at: now,
       expires_at: now + Math.min(draft.ttl_seconds, role.max_ttl_seconds) * 1000,
@@ -329,7 +355,7 @@ export async function requestAgentPassport(input: PassportRequestInput, person?:
   if (!agent || refusal) return deny(refusal ?? [`Unknown agent '${input.agent_id}'`]);
 
   const llmStart = performance.now();
-  const proposal = await proposeScope(input.task, agent.ceiling_scope);
+  const proposal = await proposeScope(input.task, getAgentEffectivePermissions(agent.agent_id)!.ceiling_scope);
   const llmMs = performance.now() - llmStart;
 
   const scope = normalise(proposal.scope);
@@ -410,7 +436,7 @@ export function decidePassport(
     capability: "passport:mint",
   });
   if (!agent || !may.allowed) return close("BLOCKED", may.reasons.join("; "));
-  const scope = normalise(intersectScope(draft.scope, agent.ceiling_scope));
+  const scope = normalise(intersectScope(draft.scope, getAgentEffectivePermissions(agent.agent_id)!.ceiling_scope));
   if (isEmpty(scope)) return close("BLOCKED", "The agent's limits changed and no longer allow any of this");
 
   const vote = recordApprovalVote(traceId, approver, scope.require_approvals);
@@ -446,6 +472,10 @@ export async function delegateSubPassport(input: PassportDelegateInput, person?:
   const existing = getStoredAgent(input.sub_agent_id);
   if (existing && !existing.is_sub_agent) {
     return fail([`'${input.sub_agent_id}' is an existing non-sub-agent and cannot be delegated to`]);
+  }
+  // Otherwise anyone who can delegate could take over another agent's helper, and its name in the log.
+  if (existing && input.sub_agent_pubkey && input.sub_agent_pubkey.trim() !== existing.pubkey) {
+    return fail([`'${input.sub_agent_id}' already exists with another key`]);
   }
   const parentAgent = getStoredAgent(parent.subject_agent_id);
   if (!parentAgent) return fail([`Parent agent '${parent.subject_agent_id}' not found`]);
@@ -503,7 +533,20 @@ export async function delegateSubPassport(input: PassportDelegateInput, person?:
   }
 
   const now = Date.now();
-  const sub = registerSubAgent(input.sub_agent_id, input.sub_agent_name ?? input.sub_agent_id, scope);
+  const mergedHouseRules = Array.from(
+    new Set(
+      [...(parent.house_rules ?? []), ...(input.house_rules ?? [])]
+        .map((rule) => rule.trim())
+        .filter(Boolean)
+    )
+  );
+  const sub = registerSubAgent(
+    input.sub_agent_id,
+    input.sub_agent_name ?? input.sub_agent_id,
+    scope,
+    undefined,
+    input.sub_agent_pubkey
+  );
   const passport = signPassport(
     {
       passport_id: `pp_${randomUUID()}`,
@@ -512,6 +555,7 @@ export async function delegateSubPassport(input: PassportDelegateInput, person?:
       subject_agent_id: sub.agent_id,
       subject_pubkey: sub.pubkey,
       mandate_intent: input.task,
+      ...(mergedHouseRules.length > 0 ? { house_rules: mergedHouseRules } : {}),
       scope,
       issued_at: now,
       expires_at: Math.min(now + (input.ttl_seconds ?? 3600) * 1000, parent.expires_at),

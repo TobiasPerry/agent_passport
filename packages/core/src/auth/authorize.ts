@@ -9,6 +9,7 @@ import type {
   Provider,
   Verdict,
 } from "@agent-passport/contracts";
+import { CATALOG } from "../catalog";
 import {
   getHuman,
   getPassport,
@@ -18,6 +19,7 @@ import {
 } from "../store";
 import {
   composeRolePermissions,
+  effectivePermissionsOf,
   EMPTY_CAPABILITY_SCOPE,
   getAgentRoleIds,
   hasAuthorityCapability,
@@ -34,41 +36,13 @@ import {
 // ============================================================================
 
 export const DEFAULT_MCP_TOOL_CATALOG: readonly McpToolDescriptor[] = [
-  {
-    name: "github_read_repo",
-    description: "Inspect repository metadata and files via the central Vault",
-    required_capability: "passport:execute",
-    provider: "github",
-    action: "github:read_repo",
-  },
-  {
-    name: "github_list_repos",
-    description: "List accessible GitHub repositories via the central Vault",
-    required_capability: "passport:execute",
-    provider: "github",
-    action: "github:list_repos",
-  },
-  {
-    name: "github_create_issue",
-    description: "Create a GitHub issue in an authorized repository",
-    required_capability: "passport:execute",
-    provider: "github",
-    action: "github:create_issue",
-  },
-  {
-    name: "github_delete_repo",
-    description: "Destructive repository deletion (safe-simulated / gated)",
-    required_capability: "passport:execute",
-    provider: "github",
-    action: "github:delete_repo",
-  },
-  {
-    name: "pagos_pay",
-    description: "Execute a payment from the central Pagos wallet within spend limits",
-    required_capability: "passport:execute",
-    provider: "pagos",
-    action: "pagos:pay",
-  },
+  ...Object.entries(CATALOG).map(([action, def]) => ({
+    name: action.replace(":", "_"),
+    description: def.describe,
+    required_capability: "passport:execute" as const,
+    provider: action.split(":")[0],
+    action,
+  })),
   {
     name: "passport_request",
     description: "Request a task-scoped least-privilege Agent Passport",
@@ -639,12 +613,6 @@ export function getRoleSummaryForAgent(agentId: string): {
   const roles = role_ids
     .map((id) => rolesMap.get(id))
     .filter((r): r is AgentRole => Boolean(r));
-  const effective = composeRolePermissions({
-    principalId: agent.agent_id,
-    principalType: agent.is_sub_agent ? "sub_agent" : "agent",
-    roleIds: role_ids,
-    rolesRegistry: rolesMap,
-    ceilingOverride: agent.ceiling_override,
-  });
+  const effective = effectivePermissionsOf(agent, rolesMap);
   return { role_ids, roles, effective };
 }

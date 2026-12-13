@@ -2,18 +2,24 @@ import crypto from "node:crypto";
 import type {
   AgentPassport,
   CapabilityScope,
+  CimdMetadata,
   ExecutionRequest,
   ExecutionResult,
   Provider,
   TraceEvent,
 } from "@agent-passport/contracts";
+import {
+  CATALOG,
+  catalogActionToMcpTool,
+  parseBuiltInMcpToolCall,
+} from "../catalog";
+import { verifyAndExecute } from "../chief/runtime";
 import { intersectScope } from "../crypto/attenuation";
 import {
   signedText,
   signPassport,
   verifyPassportChain,
 } from "../crypto/passport";
-import { verifyAndExecute } from "../chief/runtime";
 import {
   appendTrace,
   getAgentEffectivePermissions,
@@ -49,6 +55,155 @@ import { asPerson, identifyOAuthAgent } from "./identify";
 
 const PENDING_AUTH_TTL_MS = 10 * 60_000;
 const AUTH_CODE_TTL_MS = 60_000;
+const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60_000;
+
+export interface RegisterDynamicClientInput {
+  origin: string;
+  client_name: string;
+  redirect_uris: string[];
+  grant_types?: string[];
+  response_types?: string[];
+  token_endpoint_auth_method?: "none" | "private_key_jwt";
+  scope?: string;
+  jwks_uri?: string;
+  jwks?: { keys: Record<string, unknown>[] };
+  requested_role?: string;
+}
+
+function isAllowedRedirectUri(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol === "https:") return true;
+    const host = u.hostname.toLowerCase();
+    // OAuth 2.1 RFC 8252 permits http:// loopback and custom app schemes for native MCP clients (Cursor, Claude Desktop)
+    if (
+      u.protocol === "http:" &&
+      (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]")
+    ) {
+      return true;
+    }
+    if (/^[a-z][a-z0-9+.-]*:$/.test(u.protocol) && u.protocol !== "javascript:" && u.protocol !== "data:" && u.protocol !== "http:") {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * RFC 7591 Dynamic Client Registration (DCR) fallback for MCP clients
+ * that do not yet host a CIMD metadata document URL.
+ */
+export function registerDynamicOAuthClient(input: RegisterDynamicClientInput): {
+  client_id: string;
+  client_id_issued_at: number;
+  client_name: string;
+  redirect_uris: string[];
+  grant_types: string[];
+  response_types: string[];
+  token_endpoint_auth_method: "none" | "private_key_jwt";
+  scope: string;
+} {
+  const clientName = input.client_name.trim().slice(0, 200);
+  if (!clientName) {
+    throw new Error("client_name is required");
+  }
+  if (!Array.isArray(input.redirect_uris) || input.redirect_uris.length === 0) {
+    throw new Error("At least one redirect_uri is required");
+  }
+  for (const uri of input.redirect_uris) {
+    if (!isAllowedRedirectUri(uri)) {
+      throw new Error(
+        `Invalid redirect_uri '${uri}': must use https://, http://localhost, or a custom native app URI scheme`
+      );
+    }
+  }
+
+  const origin = input.origin.replace(/\/$/, "");
+  const clientId = `${origin}/api/oauth/clients/dcr_${crypto.randomBytes(12).toString("hex")}`;
+  const authMethod = input.token_endpoint_auth_method ?? "none";
+  const grantTypes =
+    input.grant_types && input.grant_types.length > 0
+      ? input.grant_types
+      : ["authorization_code", "refresh_token"];
+  const responseTypes =
+    input.response_types && input.response_types.length > 0
+      ? input.response_types
+      : ["code"];
+  const scope = (input.scope ?? "mcp:tools").trim();
+
+  const metadata: CimdMetadata = {
+    client_id: clientId,
+    client_name: clientName,
+    redirect_uris: input.redirect_uris,
+    grant_types: grantTypes,
+    response_types: responseTypes,
+    token_endpoint_auth_method: authMethod,
+    ...(input.jwks_uri ? { jwks_uri: input.jwks_uri } : {}),
+    ...(input.jwks ? { jwks: input.jwks } : {}),
+    scope,
+    ...(input.requested_role
+      ? { x_agent_passport: { requested_role: input.requested_role } }
+      : {}),
+  };
+
+  const oauth = getOAuthStore();
+  oauth.registeredClients.set(clientId, metadata);
+  if (input.jwks) {
+    oauth.cimdCache.set(clientId, {
+      metadata,
+      jwks: input.jwks,
+      fetched_at: Date.now(),
+      expires_at: Date.now() + 24 * 60 * 60_000,
+    });
+  }
+
+  return {
+    client_id: clientId,
+    client_id_issued_at: Math.floor(Date.now() / 1000),
+    client_name: clientName,
+    redirect_uris: metadata.redirect_uris,
+    grant_types: grantTypes,
+    response_types: responseTypes,
+    token_endpoint_auth_method: authMethod,
+    scope,
+  };
+}
+
+async function resolveOAuthClient(
+  clientId: string,
+  options: CimdResolveOptions = {}
+): Promise<{
+  metadata: CimdMetadata;
+  jwks?: { keys: Record<string, unknown>[] };
+  domain: string;
+  isDcr: boolean;
+}> {
+  const oauth = getOAuthStore();
+  const dcr = oauth.registeredClients.get(clientId);
+  if (dcr) {
+    let domain = "registered-client";
+    try {
+      domain = new URL(dcr.redirect_uris[0]).host || "registered-client";
+    } catch {
+      /* custom app scheme */
+    }
+    return {
+      metadata: dcr,
+      jwks: dcr.jwks,
+      domain,
+      isDcr: true,
+    };
+  }
+  const resolved = await resolveCimdDocument(clientId, options);
+  return {
+    metadata: resolved.metadata,
+    jwks: resolved.jwks,
+    domain: resolved.domain,
+    isDcr: false,
+  };
+}
 
 export function computeS256Challenge(verifier: string): string {
   return crypto.createHash("sha256").update(verifier, "utf8").digest("base64url");
@@ -117,16 +272,32 @@ export async function createAuthorizationRequest(
     );
   }
 
-  const resolved = await resolveCimdDocument(input.client_id, options);
+  const resolved = await resolveOAuthClient(input.client_id, options);
 
-  // OAuth 2.1 requires EXACT redirect_uri string match against registered CIMD URIs
+  // OAuth 2.1 requires EXACT redirect_uri string match against registered URIs
   if (!resolved.metadata.redirect_uris.includes(input.redirect_uri)) {
     throw new Error(
-      `redirect_uri '${input.redirect_uri}' is not registered in CIMD '${input.client_id}'`
+      `redirect_uri '${input.redirect_uri}' is not registered for client '${input.client_id}'`
     );
   }
 
   const now = Date.now();
+  const normalizedResource = normalizeResourceUri(input.resource);
+  const store = getOAuthStore();
+
+  // Idempotent lookup per (client_id, code_challenge, resource) so SSR GET refreshes
+  // on /oauth/authorize never spam duplicate pending consent requests.
+  for (const existing of store.pendingRequests.values()) {
+    if (
+      existing.expires_at > now &&
+      existing.client_id === input.client_id &&
+      existing.code_challenge === input.code_challenge &&
+      existing.resource === normalizedResource
+    ) {
+      return existing;
+    }
+  }
+
   const pending: PendingOAuthRequest = {
     request_id: `oauth_req_${crypto.randomBytes(16).toString("hex")}`,
     client_id: input.client_id,
@@ -134,16 +305,18 @@ export async function createAuthorizationRequest(
     client_domain: resolved.domain,
     redirect_uri: input.redirect_uri,
     scope: (input.scope ?? resolved.metadata.scope ?? "mcp:tools").trim(),
-    resource: normalizeResourceUri(input.resource),
+    resource: normalizedResource,
     code_challenge: input.code_challenge,
     code_challenge_method: "S256",
     state: input.state,
     cimd: resolved.metadata,
+    consent_token: crypto.randomBytes(24).toString("base64url"),
+    is_dcr: resolved.isDcr,
     created_at: now,
     expires_at: now + PENDING_AUTH_TTL_MS,
   };
 
-  getOAuthStore().pendingRequests.set(pending.request_id, pending);
+  store.pendingRequests.set(pending.request_id, pending);
   return pending;
 }
 
@@ -173,11 +346,9 @@ export function clampOAuthScopeToRole(
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const actionTokens = tokens.filter(
-    (t) =>
-      t.startsWith("github:") ||
-      t.startsWith("pagos:") ||
-      t.startsWith("mcp:")
+  const knownPrefixes = ["github:", "slack:", "linear:", "vercel:", "pagos:", "mcp:"];
+  const actionTokens = tokens.filter((t) =>
+    knownPrefixes.some((p) => t.startsWith(p)) && t !== "mcp:tools"
   );
 
   let candidateActions =
@@ -188,9 +359,10 @@ export function clampOAuthScopeToRole(
 
   const derivedProviders = new Set<Provider>();
   for (const a of candidateActions) {
-    if (a.startsWith("github:")) derivedProviders.add("github");
-    if (a.startsWith("pagos:")) derivedProviders.add("pagos");
-    if (a.startsWith("mcp:")) derivedProviders.add("mcp");
+    const colon = a.indexOf(":");
+    if (colon > 0) {
+      derivedProviders.add(a.slice(0, colon));
+    }
   }
 
   const proposed: CapabilityScope = {
@@ -232,11 +404,13 @@ export interface ApproveAuthRequestInput {
   role_id?: string;
   mandate_intent?: string;
   override_scope?: Partial<CapabilityScope>;
+  consent_token?: string;
+  require_consent_token?: boolean;
 }
 
 /**
  * Step 2 of MCP OAuth 2.1 + CIMD:
- * Human Principal approves the consent screen, binds the CIMD client to an AgentRole,
+ * Human Principal approves the consent screen, binds the CIMD/DCR client to an AgentRole,
  * clamps scope to the role ceiling, and issues a single-use 60s authorization code.
  */
 export function approveAuthorizationRequest(
@@ -253,6 +427,15 @@ export function approveAuthorizationRequest(
   const pending = getPendingAuthorizationRequest(input.request_id);
   if (!pending) {
     throw new Error("Authorization request not found or expired");
+  }
+  if (input.require_consent_token || input.consent_token !== undefined) {
+    if (
+      !input.consent_token ||
+      !pending.consent_token ||
+      !timingSafeEqualStr(input.consent_token, pending.consent_token)
+    ) {
+      throw new Error("Invalid or missing consent_token for authorization approval");
+    }
   }
   oauth.pendingRequests.delete(input.request_id);
 
@@ -361,6 +544,7 @@ export async function exchangeAuthorizationCode(
   options: CimdResolveOptions = {}
 ): Promise<{
   access_token: string;
+  refresh_token: string;
   token_type: "Bearer";
   expires_in: number;
   scope: string;
@@ -426,7 +610,7 @@ export async function exchangeAuthorizationCode(
       throw new Error("CIMD requires private_key_jwt: missing client_assertion");
     }
 
-    const resolved = await resolveCimdDocument(entry.client_id, options);
+    const resolved = await resolveOAuthClient(entry.client_id, options);
     const audience =
       input.token_endpoint_url ||
       `${new URL(entry.resource).origin}/api/oauth/token`;
@@ -466,6 +650,9 @@ export async function exchangeAuthorizationCode(
       subject_agent_id: agent.agent_id,
       subject_pubkey: agent.pubkey,
       mandate_intent: entry.mandate_intent,
+      ...(agent.house_rules && agent.house_rules.length > 0
+        ? { house_rules: [...agent.house_rules] }
+        : {}),
       scope: effectiveScope,
       issued_at: now,
       expires_at: now + ttlSeconds * 1000,
@@ -507,6 +694,23 @@ export async function exchangeAuthorizationCode(
     expires_at: passport.expires_at,
   });
 
+  const rawRefreshToken = `ap_rt_${crypto.randomBytes(32).toString("base64url")}`;
+  const refreshHash = hashToken(rawRefreshToken);
+  oauth.refreshTokens.set(refreshHash, {
+    token_hash: refreshHash,
+    client_id: entry.client_id,
+    agent_id: agent.agent_id,
+    role_id: entry.role_id,
+    principal_id: entry.principal_id,
+    resource: entry.resource,
+    mandate_intent: entry.mandate_intent,
+    approved_scope: entry.approved_scope,
+    cimd: entry.cimd,
+    issued_at: now,
+    expires_at: now + REFRESH_TOKEN_TTL_MS,
+    used: false,
+  });
+
   const trace: TraceEvent = {
     trace_id: `tr_${crypto.randomBytes(6).toString("hex")}`,
     timestamp: now,
@@ -520,7 +724,7 @@ export async function exchangeAuthorizationCode(
     deterministic: {
       verdict: "ALLOW",
       reasons: [
-        `Verified CIMD '${entry.client_id}' (${entry.cimd.token_endpoint_auth_method}) + PKCE S256 + RFC 8707 resource '${entry.resource}'`,
+        `Verified client '${entry.client_id}' (${entry.cimd.token_endpoint_auth_method}) + PKCE S256 + RFC 8707 resource '${entry.resource}'`,
         `Bound to role '${entry.role_id}' for principal 'root:${entry.principal_id}'`,
       ],
       latency_ms: 0.4,
@@ -532,12 +736,232 @@ export async function exchangeAuthorizationCode(
 
   return {
     access_token: rawAccessToken,
+    refresh_token: rawRefreshToken,
     token_type: "Bearer",
     expires_in: ttlSeconds,
     scope: scopeStr,
     passport_id: passportId,
     agent_id: agent.agent_id,
     role_id: entry.role_id,
+    passport,
+  };
+}
+
+export interface RefreshTokenInput {
+  grant_type: string;
+  refresh_token: string;
+  client_id: string;
+  resource?: string;
+  client_assertion_type?: string;
+  client_assertion?: string;
+  token_endpoint_url?: string;
+}
+
+/**
+ * OAuth 2.1 Refresh Token Rotation:
+ * Single-use refresh token exchange that re-checks live agent & role status,
+ * clamps to current effective role permissions, and mints a fresh short-lived
+ * Ed25519 AgentPassport + rotated refresh_token.
+ */
+export async function exchangeRefreshToken(
+  input: RefreshTokenInput,
+  options: CimdResolveOptions = {}
+): Promise<{
+  access_token: string;
+  refresh_token: string;
+  token_type: "Bearer";
+  expires_in: number;
+  scope: string;
+  passport_id: string;
+  agent_id: string;
+  role_id: string;
+  passport: AgentPassport;
+}> {
+  if (input.grant_type !== "refresh_token") {
+    throw new Error("Unsupported grant_type (expected 'refresh_token')");
+  }
+  if (!input.refresh_token || !input.refresh_token.trim()) {
+    throw new Error("Missing refresh_token");
+  }
+
+  const oauth = getOAuthStore();
+  const oldHash = hashToken(input.refresh_token.trim());
+  const record = oauth.refreshTokens.get(oldHash);
+  if (!record) {
+    throw new Error("Invalid or unknown refresh_token");
+  }
+
+  // OAuth 2.1 rotation replay defense: reusing an already-rotated token revokes all
+  // refresh tokens for this client/agent pair.
+  if (record.used) {
+    for (const [h, rt] of oauth.refreshTokens.entries()) {
+      if (rt.client_id === record.client_id && rt.agent_id === record.agent_id) {
+        oauth.refreshTokens.delete(h);
+      }
+    }
+    throw new Error("Refresh token reuse detected (all client refresh tokens revoked)");
+  }
+
+  const now = Date.now();
+  if (now >= record.expires_at) {
+    oauth.refreshTokens.delete(oldHash);
+    throw new Error("Refresh token has expired");
+  }
+  if (input.client_id && record.client_id !== input.client_id) {
+    throw new Error("client_id mismatch during refresh_token exchange");
+  }
+  if (input.resource && normalizeResourceUri(input.resource) !== record.resource) {
+    throw new Error(
+      `RFC 8707 resource mismatch: expected '${record.resource}', got '${normalizeResourceUri(input.resource)}'`
+    );
+  }
+
+  if (record.cimd.token_endpoint_auth_method === "private_key_jwt") {
+    if (
+      input.client_assertion_type !==
+      "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+    ) {
+      throw new Error(
+        "Client requires private_key_jwt: missing valid client_assertion_type"
+      );
+    }
+    if (!input.client_assertion) {
+      throw new Error("Client requires private_key_jwt: missing client_assertion");
+    }
+    const resolved = await resolveOAuthClient(record.client_id, options);
+    const audience =
+      input.token_endpoint_url ||
+      `${new URL(record.resource).origin}/api/oauth/token`;
+    const jwtCheck = verifyClientAssertionJwt({
+      assertion: input.client_assertion,
+      expectedClientId: record.client_id,
+      expectedAudience: audience,
+      jwks: resolved.jwks,
+    });
+    if (!jwtCheck.ok) {
+      throw new Error(jwtCheck.reason || "private_key_jwt verification failed");
+    }
+  }
+
+  const agent = getStoredAgent(record.agent_id);
+  if (!agent) {
+    throw new Error(`Enrolled agent '${record.agent_id}' not found`);
+  }
+  if (agent.status && agent.status !== "ACTIVE") {
+    throw new Error(`Agent '${agent.agent_id}' is ${agent.status}; refresh denied`);
+  }
+
+  const role = getRole(record.role_id);
+  if (role && role.active === false) {
+    throw new Error(`Role '${record.role_id}' is inactive; refresh denied`);
+  }
+
+  // Mark old token used (keep entry briefly so replay detection triggers)
+  record.used = true;
+
+  const liveEffective = getAgentEffectivePermissions(agent.agent_id);
+  const effectiveScope =
+    liveEffective && liveEffective.active_roles.length > 0
+      ? intersectScope(record.approved_scope, liveEffective.ceiling_scope)
+      : record.approved_scope;
+  const ttlSeconds = Math.min(
+    role?.max_ttl_seconds ?? 1800,
+    liveEffective?.max_ttl_seconds ?? 1800
+  );
+  const root = getRootKeys();
+  const passportId = `pass_mcp_${crypto.randomBytes(6).toString("hex")}`;
+
+  const passport = signPassport(
+    {
+      passport_id: passportId,
+      issuer_id: `root:${root.principal}`,
+      subject_agent_id: agent.agent_id,
+      subject_pubkey: agent.pubkey,
+      mandate_intent: record.mandate_intent,
+      ...(agent.house_rules && agent.house_rules.length > 0
+        ? { house_rules: [...agent.house_rules] }
+        : {}),
+      scope: effectiveScope,
+      issued_at: now,
+      expires_at: now + ttlSeconds * 1000,
+      status: "ACTIVE",
+      role_id: record.role_id,
+      ...(liveEffective
+        ? {
+            role_ids: liveEffective.active_roles,
+            role_versions: liveEffective.role_versions,
+            policy_version: agent.policy_version ?? 1,
+          }
+        : {}),
+      sub: `root:${record.principal_id}`,
+      act: {
+        agent_id: agent.agent_id,
+        client_id: record.client_id,
+        role_id: record.role_id,
+      },
+    },
+    root.privkey
+  );
+  savePassport(passport);
+
+  const scopeStr = effectiveScope.actions.join(" ");
+  const rawAccessToken = `ap_mcp_${crypto.randomBytes(32).toString("base64url")}`;
+  const tokenHash = hashToken(rawAccessToken);
+  oauth.accessTokens.set(tokenHash, {
+    token_hash: tokenHash,
+    passport_id: passportId,
+    agent_id: agent.agent_id,
+    client_id: record.client_id,
+    role_id: record.role_id,
+    principal_id: record.principal_id,
+    resource: record.resource,
+    scope_str: scopeStr,
+    issued_at: now,
+    expires_at: passport.expires_at,
+  });
+
+  const nextRefreshToken = `ap_rt_${crypto.randomBytes(32).toString("base64url")}`;
+  const nextRefreshHash = hashToken(nextRefreshToken);
+  oauth.refreshTokens.set(nextRefreshHash, {
+    ...record,
+    token_hash: nextRefreshHash,
+    issued_at: now,
+    expires_at: now + REFRESH_TOKEN_TTL_MS,
+    used: false,
+  });
+
+  const asked = { grant_type: input.grant_type, client_id: record.client_id, resource: record.resource };
+  appendTrace({
+    ...identifyOAuthAgent(agent.agent_id, asked),
+    trace_id: `tr_${crypto.randomBytes(6).toString("hex")}`,
+    timestamp: now,
+    event_type: "MINT",
+    agent_id: agent.agent_id,
+    passport_id: passportId,
+    action: "oauth:refresh_mcp_passport",
+    resource: record.client_id,
+    amount_cents: effectiveScope.max_spend_cents,
+    status: "APPROVED",
+    deterministic: {
+      verdict: "ALLOW",
+      reasons: [
+        `Rotated OAuth 2.1 refresh_token for '${record.client_id}'`,
+        `Re-evaluated live role '${record.role_id}' permissions`,
+      ],
+      latency_ms: 0.3,
+    },
+    result_preview: `Refreshed MCP Passport ${passportId} for ${record.cimd.client_name}`,
+  }, signedText(asked));
+
+  return {
+    access_token: rawAccessToken,
+    refresh_token: nextRefreshToken,
+    token_type: "Bearer",
+    expires_in: ttlSeconds,
+    scope: scopeStr,
+    passport_id: passportId,
+    agent_id: agent.agent_id,
+    role_id: record.role_id,
     passport,
   };
 }
@@ -611,70 +1035,23 @@ export interface McpToolDefinition {
   inputSchema: Record<string, unknown>;
 }
 
-const ALL_MCP_TOOLS: readonly McpToolDefinition[] = [
-  {
-    name: "github_list_repos",
-    provider: "github",
-    action: "github:list_repos",
-    description: "List GitHub repositories accessible via the central Access Keys Vault.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        resource: { type: "string", description: "Optional repo or '*' filter" },
-      },
-    },
-  },
-  {
-    name: "github_read_repo",
-    provider: "github",
-    action: "github:read_repo",
-    description: "Read repository metadata from GitHub via the central Vault.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        repo: { type: "string", description: "Repository in owner/repo format" },
-      },
-      required: ["repo"],
-    },
-  },
-  {
-    name: "github_create_issue",
-    provider: "github",
-    action: "github:create_issue",
-    description: "Create a GitHub issue in an authorized repository using your scoped Agent Passport.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        repo: { type: "string", description: "Repository in owner/repo format" },
-        title: { type: "string", description: "Issue title" },
-        body: { type: "string", description: "Issue body" },
-        labels: { type: "array", items: { type: "string" } },
-        untrusted_context: { type: "string" },
-      },
-      required: ["repo", "title"],
-    },
-  },
-  {
-    name: "pagos_pay",
-    provider: "pagos",
-    action: "pagos:pay",
-    description: "Execute a payment through the central Pagos Vault within your Agent Passport spend limit.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        merchant: { type: "string", description: "Merchant domain, e.g. vercel.com" },
-        amount_cents: { type: "integer", minimum: 1, description: "Amount in USD cents" },
-        memo: { type: "string", description: "Payment reason" },
-        untrusted_context: { type: "string" },
-      },
-      required: ["merchant", "amount_cents"],
-    },
-  },
-];
+/**
+ * Dynamically generated from the single source-of-truth CATALOG in `catalog.ts`
+ * so MCP clients always see every built-in action permitted by their passport.
+ */
+function getBuiltInMcpTools(): McpToolDefinition[] {
+  const tools: McpToolDefinition[] = [];
+  for (const action of Object.keys(CATALOG)) {
+    const def = catalogActionToMcpTool(action);
+    if (def) tools.push(def);
+  }
+  return tools;
+}
 
 /**
  * Returns MCP tools permitted by BOTH the passport's scope AND the subject
- * agent's live stacked granular roles (least-privilege dynamic tool discovery).
+ * agent's live policy (least-privilege dynamic tool discovery across built-in
+ * CATALOG tools + Universal Downstream MCP Vault upstreams).
  */
 export function listMcpToolsForPassport(
   passport: AgentPassport
@@ -686,20 +1063,20 @@ export function listMcpToolsForPassport(
   const liveEffective = agent
     ? getAgentEffectivePermissions(agent.agent_id)
     : undefined;
-  const effectiveScope =
-    liveEffective && liveEffective.role_ids.length > 0
-      ? intersectScope(passport.scope, liveEffective.ceiling_scope)
-      : passport.scope;
+  const liveScope = liveEffective?.ceiling_scope ?? passport.scope;
+  const effectiveScope = intersectScope(passport.scope, liveScope);
 
-  const builtIn = ALL_MCP_TOOLS.filter(
-    (t) =>
-      effectiveScope.providers.includes(t.provider) &&
-      effectiveScope.actions.includes(t.action)
-  ).map(({ name, description, inputSchema }) => ({
-    name,
-    description,
-    inputSchema,
-  }));
+  const builtIn = getBuiltInMcpTools()
+    .filter(
+      (t) =>
+        effectiveScope.providers.includes(t.provider) &&
+        effectiveScope.actions.includes(t.action)
+    )
+    .map(({ name, description, inputSchema }) => ({
+      name,
+      description,
+      inputSchema,
+    }));
 
   const upstream = listPermittedUpstreamToolsForPassport({
     ...passport,
@@ -731,60 +1108,28 @@ export async function executeMcpToolCall(input: {
   let action: string;
   let resource: string;
   let amountCents: number | undefined;
-  const params: Record<string, unknown> = { ...args };
+  let params: Record<string, unknown>;
 
-  switch (toolName) {
-    case "github_list_repos":
-      provider = "github";
-      action = "github:list_repos";
-      resource =
-        typeof args.resource === "string" && args.resource.trim()
-          ? args.resource.trim()
-          : secrets.github_default_repo;
-      break;
-    case "github_read_repo":
-      provider = "github";
-      action = "github:read_repo";
-      resource =
-        typeof args.repo === "string" && args.repo.trim()
-          ? args.repo.trim()
-          : secrets.github_default_repo;
-      break;
-    case "github_create_issue":
-      provider = "github";
-      action = "github:create_issue";
-      resource =
-        typeof args.repo === "string" && args.repo.trim()
-          ? args.repo.trim()
-          : secrets.github_default_repo;
-      break;
-    case "github_delete_repo":
-      provider = "github";
-      action = "github:delete_repo";
-      resource =
-        typeof args.repo === "string" && args.repo.trim()
-          ? args.repo.trim()
-          : secrets.github_default_repo;
-      break;
-    case "pagos_pay":
-      provider = "pagos";
-      action = "pagos:pay";
-      resource =
-        typeof args.merchant === "string" && args.merchant.trim()
-          ? args.merchant.trim()
-          : "unknown-merchant";
-      amountCents =
-        typeof args.amount_cents === "number" ? args.amount_cents : undefined;
-      break;
-    default: {
-      const parsedUpstream = parseUpstreamToolName(toolName);
-      if (parsedUpstream) {
-        provider = "mcp";
-        action = parsedUpstream.action;
-        resource = parsedUpstream.upstreamId;
-        break;
-      }
-
+  const builtIn = parseBuiltInMcpToolCall(
+    toolName,
+    args,
+    secrets.github_default_repo
+  );
+  if (builtIn) {
+    provider = builtIn.provider;
+    action = builtIn.action;
+    resource = builtIn.resource;
+    amountCents = builtIn.amount_cents;
+    params = builtIn.params;
+  } else {
+    const parsedUpstream = parseUpstreamToolName(toolName);
+    if (parsedUpstream) {
+      provider = "mcp";
+      action = parsedUpstream.action;
+      resource = parsedUpstream.upstreamId;
+      params = { ...args };
+      delete params.untrusted_context;
+    } else {
       const trace: TraceEvent = {
         trace_id: `tr_${crypto.randomBytes(6).toString("hex")}`,
         timestamp: Date.now(),
@@ -812,7 +1157,6 @@ export async function executeMcpToolCall(input: {
 
   const untrustedContext =
     typeof args.untrusted_context === "string" ? args.untrusted_context : undefined;
-  delete params.untrusted_context;
 
   // Same rules, judge, approvals and log as an agent that signs its requests.
   const req: ExecutionRequest = {

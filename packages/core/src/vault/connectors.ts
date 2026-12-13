@@ -597,7 +597,11 @@ export async function executeVaultAction(input: {
   // Outbound DLP / secret exfiltration gate (runs BEFORE any external call or wallet debit)
   const dlp = scanOutboundParams(
     input.params ?? {},
-    [secrets.github_token, ...Object.keys(BASE).map(getServiceToken), ...listAllUpstreamSecrets()]
+    [
+      secrets.github_token,
+      ...Object.keys(BASE).map(getServiceToken),
+      ...listAllUpstreamSecrets(),
+    ]
   );
   if (!dlp.ok) {
     const categories = Array.from(
