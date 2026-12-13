@@ -58,37 +58,6 @@ export function PassportCover({ agentId, displayName, number, state, sub = false
             background: "linear-gradient(90deg,rgba(255,255,255,0.10),rgba(0,0,0,0.55) 50%,rgba(255,255,255,0.06))",
           }}
         />
-        {!dim && (
-          <>
-            <div
-              className="absolute"
-              style={{
-                left: "89%",
-                top: "34%",
-                width: "18%",
-                height: "22%",
-                borderRadius: "60% 0 0 60% / 50% 0 0 50%",
-                background: state === "suspended" ? "#ffd2c8" : "#ffffff",
-                filter: `blur(${2.5 * s}px)`,
-                boxShadow:
-                  state === "suspended" ? "-6px 0 16px 1px rgba(220,80,60,0.8)" : "-6px 0 16px 1px rgba(255,255,255,0.28), -1px 0 4px rgba(255,255,255,0.6)",
-              }}
-            />
-            <div
-              className="absolute"
-              style={{
-                left: "30%",
-                top: "93%",
-                width: "40%",
-                height: "12%",
-                borderRadius: "50%",
-                background:
-                  "radial-gradient(closest-side,rgba(255,255,255,0.55) 0%,rgba(215,215,212,0.22) 50%,rgba(255,255,255,0) 100%)",
-                filter: "blur(3px)",
-              }}
-            />
-          </>
-        )}
 
         <div
           className="absolute inset-y-0 right-0 flex flex-col items-center justify-between font-mono"

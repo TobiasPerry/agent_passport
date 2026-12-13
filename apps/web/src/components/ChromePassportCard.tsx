@@ -64,47 +64,6 @@ export function ChromePassportCard({
             background: "radial-gradient(120% 90% at 22% 18%, #2a2a2c 0%, #121213 45%, #060607 100%)",
           }}
         >
-          {/* Light caustics */}
-          <div
-            className="absolute"
-            style={{
-              left: "88%",
-              top: "21%",
-              width: "20%",
-              height: "36%",
-              borderRadius: "70% 0 0 40% / 50% 0 0 50%",
-              background: frozen ? "#ffd9d2" : "#ffffff",
-              filter: "blur(2.5px)",
-              boxShadow: frozen
-                ? "-6px 0 16px 1px rgba(220,70,50,0.8)"
-                : "-6px 0 16px 1px rgba(255,255,255,0.28), -1px 0 4px rgba(255,255,255,0.6)",
-            }}
-          />
-          <div
-            className="absolute"
-            style={{
-              left: "38%",
-              top: "91%",
-              width: "22%",
-              height: "18%",
-              borderRadius: "50%",
-              background:
-                "radial-gradient(closest-side,rgba(255,255,255,0.55) 0%,rgba(215,215,212,0.22) 50%,rgba(255,255,255,0) 100%)",
-              filter: "blur(3px)",
-            }}
-          />
-          <div
-            className="absolute"
-            style={{
-              left: "-5%",
-              top: "-25%",
-              width: "70%",
-              height: "70%",
-              borderRadius: "50%",
-              background: "radial-gradient(closest-side,rgba(255,255,255,0.10),rgba(255,255,255,0))",
-              filter: "blur(24px)",
-            }}
-          />
           <div
             className="absolute inset-0 rounded-[20px]"
             style={{ boxShadow: "inset 0 1px 0 rgba(255,255,255,0.35), inset 0 -1px 0 rgba(255,255,255,0.12)" }}
