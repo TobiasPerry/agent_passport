@@ -12,16 +12,19 @@ import {
 import {
   consumeNonce,
   getPassportUsage,
+  getRolesMap,
   getRootKeys,
+  getStoredAgent,
   isChainActive,
   recordDenialStrike,
 } from "../store";
+import { composeRolePermissions, getAgentRoleIds } from "../auth/roles";
 
 // ============================================================================
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
 // Pure headless Layer 1 Deterministic Policy Engine (<1ms, zero LLM calls).
 // Combines Ed25519 verification, replay protection, quotas, time windows,
-// parameter predicates, taint escalation, and probing auto-quarantine.
+// parameter predicates, live granular roles, taint escalation, and probing auto-quarantine.
 // ============================================================================
 
 const MAX_REGEX_PATTERN_LENGTH = 128;
@@ -37,6 +40,16 @@ export interface DeterministicPolicyOptions {
   strikeThreshold?: number;
   /** Strike sliding window in ms (default: 60_000). */
   strikeWindowMs?: number;
+  /**
+   * Skip Ed25519 request_signature check when caller identity was already
+   * authenticated via an MCP OAuth 2.1 Bearer session (default: false).
+   */
+  skipRequestSignature?: boolean;
+  /**
+   * Enforce live agent status, role membership, role versions, and stacked
+   * guardrail roles on every node in the passport chain (default: true).
+   */
+  enforceLiveRoles?: boolean;
 }
 
 export interface DeterministicPolicyResult {
@@ -243,8 +256,8 @@ export function evaluateDeterministicPolicy(
 
   const chain = collectChain(req.passport);
   const chainIds = chain.map((p) => p.passport_id).reverse(); // root -> leaf
-  const effectiveDryRun = chain.some((p) => p.scope.dry_run === true);
-  const requiredApprovals = chain.reduce(
+  let effectiveDryRun = chain.some((p) => p.scope.dry_run === true);
+  let requiredApprovals = chain.reduce(
     (max, p) => Math.max(max, p.scope.require_approvals ?? 1),
     1
   );
@@ -256,7 +269,7 @@ export function evaluateDeterministicPolicy(
   }
 
   // 2. Ed25519 request signature verification
-  if (!verifyRequestSignature(req)) {
+  if (!options.skipRequestSignature && !verifyRequestSignature(req)) {
     denyReasons.push("Invalid Ed25519 request_signature for subject agent");
   }
 
@@ -266,6 +279,141 @@ export function evaluateDeterministicPolicy(
     denyReasons.push(
       activeCheck.reason ?? `Passport chain is ${activeCheck.status}`
     );
+  }
+
+  // 3b. Live Agent Status & Granular Stacked Role Enforcement (<1ms kill switch & guardrail snap-on)
+  if (options.enforceLiveRoles !== false) {
+    const rolesMap = getRolesMap();
+    const amountForRoles = req.amount_cents ?? 0;
+
+    for (const node of chain) {
+      const agent = getStoredAgent(node.subject_agent_id);
+      if (!agent) continue;
+
+      if (agent.status && agent.status !== "ACTIVE") {
+        denyReasons.push(
+          `Agent '${agent.agent_id}' is ${agent.status} (blocking passport '${node.passport_id}')`
+        );
+        continue;
+      }
+
+      const assignedRoleIds = getAgentRoleIds(agent);
+      const stampedRoles =
+        node.role_ids && node.role_ids.length > 0
+          ? node.role_ids
+          : node.role_id
+            ? [node.role_id]
+            : [];
+
+      // Verify stamped roles at mint time have not been detached, deactivated, or version-revoked
+      for (const stampedRoleId of stampedRoles) {
+        if (!assignedRoleIds.includes(stampedRoleId)) {
+          denyReasons.push(
+            `Role '${stampedRoleId}' was removed from agent '${agent.agent_id}' (invalidating '${node.passport_id}')`
+          );
+          continue;
+        }
+        const roleDef = rolesMap.get(stampedRoleId);
+        if (!roleDef || roleDef.active === false) {
+          denyReasons.push(
+            `Role '${stampedRoleId}' is inactive or deleted (invalidating '${node.passport_id}')`
+          );
+          continue;
+        }
+        const stampedVersion = node.role_versions?.[stampedRoleId];
+        if (
+          stampedVersion !== undefined &&
+          (roleDef.revoked_before_version ?? 0) > stampedVersion
+        ) {
+          denyReasons.push(
+            `Role '${stampedRoleId}' was version-revoked (v${stampedVersion} < v${roleDef.revoked_before_version})`
+          );
+        }
+      }
+
+      // Re-evaluate live stacked roles (grant union + restrict guardrails)
+      if (assignedRoleIds.length > 0) {
+        const liveEffective = composeRolePermissions({
+          principalId: agent.agent_id,
+          principalType: agent.is_sub_agent ? "sub_agent" : "agent",
+          roleIds: assignedRoleIds,
+          rolesRegistry: rolesMap,
+          ceilingOverride: agent.ceiling_override,
+        });
+        const liveScope = liveEffective.ceiling_scope;
+
+        if (!liveScope.providers.includes(req.provider)) {
+          denyReasons.push(
+            `Provider '${req.provider}' is no longer permitted by agent '${agent.agent_id}' live roles [${liveEffective.active_roles.join(", ") || "none"}]`
+          );
+        }
+        if (!liveScope.actions.includes(req.action)) {
+          denyReasons.push(
+            `Action '${req.action}' is no longer permitted by agent '${agent.agent_id}' live roles [${liveEffective.active_roles.join(", ") || "none"}]`
+          );
+        }
+        if (
+          !liveScope.allowed_resources.includes("*") &&
+          !liveScope.allowed_resources.includes(req.resource)
+        ) {
+          denyReasons.push(
+            `Resource '${req.resource}' is outside agent '${agent.agent_id}' live role resources`
+          );
+        }
+        if (
+          Number.isFinite(amountForRoles) &&
+          amountForRoles > liveScope.max_spend_cents
+        ) {
+          denyReasons.push(
+            `Amount ${amountForRoles}c exceeds agent '${agent.agent_id}' live role cap ${liveScope.max_spend_cents}c`
+          );
+        }
+        if (
+          liveScope.max_spend_per_tx_cents !== undefined &&
+          amountForRoles > liveScope.max_spend_per_tx_cents
+        ) {
+          denyReasons.push(
+            `Amount ${amountForRoles}c exceeds agent '${agent.agent_id}' live role per-tx cap ${liveScope.max_spend_per_tx_cents}c`
+          );
+        }
+        if (
+          liveScope.valid_hours_utc !== undefined &&
+          !isWithinValidHours(liveScope.valid_hours_utc, nowMs)
+        ) {
+          const currentHour = new Date(nowMs).getUTCHours();
+          denyReasons.push(
+            `Current UTC hour (${currentHour}:00) is outside live role valid_hours_utc (${liveScope.valid_hours_utc.start}:00–${liveScope.valid_hours_utc.end}:00) on agent '${agent.agent_id}'`
+          );
+        }
+
+        const liveParamCheck = evaluateParamRules(
+          req.action,
+          req.params ?? {},
+          liveScope.param_rules
+        );
+        if (!liveParamCheck.ok) {
+          denyReasons.push(...liveParamCheck.reasons);
+        }
+
+        if (liveScope.dry_run === true) {
+          effectiveDryRun = true;
+        }
+        if (liveScope.require_approvals !== undefined) {
+          requiredApprovals = Math.max(
+            requiredApprovals,
+            liveScope.require_approvals
+          );
+        }
+        if (
+          liveScope.human_approval_above_cents !== undefined &&
+          amountForRoles > liveScope.human_approval_above_cents
+        ) {
+          escalateReasons.push(
+            `Amount ${amountForRoles}c exceeds live role human_approval_above_cents (${liveScope.human_approval_above_cents}c) on agent '${agent.agent_id}'`
+          );
+        }
+      }
+    }
   }
 
   // 4. Replay protection (nonce + request_timestamp)

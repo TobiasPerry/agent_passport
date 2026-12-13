@@ -1,4 +1,5 @@
 import type {
+  AgentRole,
   CapabilityScope,
   ParamRule,
   Provider,
@@ -622,4 +623,27 @@ export function isStrictSubset(
   }
 
   return { ok: reasons.length === 0, reasons };
+}
+
+/**
+ * Deterministic Role-to-Role delegation check ("Org Chart for Agents").
+ * Ensures a parent role is permitted to spawn a sub-agent carrying `childRoleId`.
+ */
+export function canRoleDelegateTo(
+  parentRole: AgentRole,
+  childRoleId: string
+): { ok: boolean; reason?: string } {
+  if (parentRole.max_delegation_depth <= 0) {
+    return {
+      ok: false,
+      reason: `Role '${parentRole.role_id}' has max_delegation_depth=0 and cannot delegate`,
+    };
+  }
+  if (!parentRole.allowed_child_roles.includes(childRoleId)) {
+    return {
+      ok: false,
+      reason: `Role '${parentRole.role_id}' is not authorized to delegate to child role '${childRoleId}' (allowed: ${parentRole.allowed_child_roles.join(", ") || "none"})`,
+    };
+  }
+  return { ok: true };
 }

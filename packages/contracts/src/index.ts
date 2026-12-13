@@ -52,12 +52,196 @@ export const CapabilityScopeSchema = z.object({
 });
 export type CapabilityScope = z.infer<typeof CapabilityScopeSchema>;
 
+export const AutonomyLevelSchema = z.enum([
+  "L1_OBSERVE",
+  "L2_ASSISTED",
+  "L3_AUTONOMOUS",
+  "L4_ORCHESTRATOR",
+]);
+export type AutonomyLevel = z.infer<typeof AutonomyLevelSchema>;
+
+export const PrincipalTypeSchema = z.enum(["human", "agent", "sub_agent"]);
+export type PrincipalType = z.infer<typeof PrincipalTypeSchema>;
+
+export const AuthorityCapabilitySchema = z.enum([
+  "*",
+  "passport:mint",
+  "passport:delegate",
+  "passport:execute",
+  "passport:revoke:self",
+  "passport:revoke:any",
+  "approval:decide",
+  "role:read",
+  "role:manage",
+  "agent:read",
+  "agent:manage",
+  "vault:read",
+  "vault:manage",
+  "trace:read",
+  "demo:run",
+]);
+export type AuthorityCapability = z.infer<typeof AuthorityCapabilitySchema>;
+
+export const RoleModeSchema = z.enum(["grant", "restrict"]);
+export type RoleMode = z.infer<typeof RoleModeSchema>;
+
+export const AgentStatusSchema = z.enum(["ACTIVE", "SUSPENDED", "REVOKED"]);
+export type AgentStatus = z.infer<typeof AgentStatusSchema>;
+
+export const AgentRoleSchema = z.object({
+  role_id: z.string().min(1),
+  display_name: z.string().min(1),
+  description: z.string().min(1),
+  autonomy_level: AutonomyLevelSchema,
+  ceiling_scope: CapabilityScopeSchema,
+  allowed_child_roles: z.array(z.string()).default([]),
+  max_delegation_depth: z.number().int().min(0).default(0),
+  max_ttl_seconds: z.number().int().positive().max(86400).default(1800),
+  semantic_risk_threshold: z.number().int().min(0).max(100).default(55),
+  // Granular, customizable & composable role extensions (protocol-agnostic for MCP/CIMD/HTTP)
+  mode: RoleModeSchema.optional(), // Defaults to "grant"; "restrict" acts as a monotonic guardrail
+  principal_types: z.array(PrincipalTypeSchema).optional(),
+  capabilities: z.array(AuthorityCapabilitySchema).optional(),
+  denied_capabilities: z.array(AuthorityCapabilitySchema).optional(),
+  scope_restrictions: CapabilityScopeSchema.partial().optional(),
+  active: z.boolean().optional(), // Defaults to true; false = instant role-wide kill switch
+  version: z.number().int().min(1).optional(), // Increments on every role customization
+  revoked_before_version: z.number().int().min(0).optional(),
+  is_custom: z.boolean().optional(),
+});
+export type AgentRole = z.infer<typeof AgentRoleSchema>;
+
+export const HumanPrincipalSchema = z.object({
+  principal_id: z.string().min(1),
+  display_name: z.string().min(1),
+  role_ids: z.array(z.string()),
+  status: z.enum(["ACTIVE", "SUSPENDED"]),
+});
+export type HumanPrincipal = z.infer<typeof HumanPrincipalSchema>;
+
+export const PrincipalIdentitySchema = z.object({
+  principal_id: z.string().min(1),
+  principal_type: PrincipalTypeSchema,
+  client_id: z.string().optional(), // Optional CIMD client_id URL
+  role_id: z.string().optional(),
+  role_ids: z.array(z.string()).optional(),
+  auth_method: z
+    .enum([
+      "ed25519",
+      "cimd_pkce",
+      "cimd_private_key_jwt",
+      "human_session",
+      "demo",
+    ])
+    .optional(),
+});
+export type PrincipalIdentity = z.infer<typeof PrincipalIdentitySchema>;
+
+export const EffectivePermissionsSchema = z.object({
+  principal_id: z.string(),
+  principal_type: PrincipalTypeSchema,
+  role_ids: z.array(z.string()),
+  active_roles: z.array(z.string()),
+  capabilities: z.array(AuthorityCapabilitySchema),
+  ceiling_scope: CapabilityScopeSchema,
+  allowed_child_roles: z.array(z.string()),
+  max_delegation_depth: z.number().int().min(0),
+  max_ttl_seconds: z.number().int().positive(),
+  semantic_risk_threshold: z.number().int().min(0).max(100),
+  role_versions: z.record(z.number().int()),
+});
+export type EffectivePermissions = z.infer<typeof EffectivePermissionsSchema>;
+
+export const AuthorizationDecisionSchema = z.object({
+  allowed: z.boolean(),
+  verdict: VerdictSchema,
+  reasons: z.array(z.string()),
+  latency_ms: z.number(),
+  matched_roles: z.array(z.string()),
+  effective_scope: CapabilityScopeSchema.optional(),
+  required_approvals: z.number().int().min(1).optional(),
+  dry_run: z.boolean().optional(),
+});
+export type AuthorizationDecision = z.infer<typeof AuthorizationDecisionSchema>;
+
+export const McpToolDescriptorSchema = z.object({
+  name: z.string().min(1),
+  description: z.string(),
+  required_capability: AuthorityCapabilitySchema,
+  provider: ProviderSchema.optional(),
+  action: z.string().optional(),
+});
+export type McpToolDescriptor = z.infer<typeof McpToolDescriptorSchema>;
+
+export const CimdMetadataSchema = z.object({
+  client_id: z.string().url(),
+  client_name: z.string().min(1).max(200),
+  client_uri: z.string().url().optional(),
+  logo_uri: z.string().url().optional(),
+  redirect_uris: z.array(z.string().url()).min(1),
+  grant_types: z.array(z.string()).default(["authorization_code"]),
+  response_types: z.array(z.string()).default(["code"]),
+  token_endpoint_auth_method: z
+    .enum(["none", "private_key_jwt"])
+    .default("none"),
+  jwks_uri: z.string().url().optional(),
+  jwks: z
+    .object({
+      keys: z.array(z.record(z.unknown())),
+    })
+    .optional(),
+  scope: z.string().optional(),
+  x_agent_passport: z
+    .object({
+      requested_role: z.string().min(1).optional(),
+      requested_scope: CapabilityScopeSchema.partial().optional(),
+    })
+    .optional(),
+});
+export type CimdMetadata = z.infer<typeof CimdMetadataSchema>;
+
+export interface ActorClaim {
+  agent_id: string;
+  client_id?: string;
+  role_id?: string;
+  act?: ActorClaim;
+}
+
+export const ActorClaimSchema: z.ZodType<ActorClaim> = z.lazy(() =>
+  z.object({
+    agent_id: z.string().min(1),
+    client_id: z.string().optional(),
+    role_id: z.string().optional(),
+    act: ActorClaimSchema.optional(),
+  })
+);
+
+export const ConnectedCimdClientSchema = z.object({
+  client_id: z.string().url(),
+  client_name: z.string(),
+  domain: z.string(),
+  agent_id: z.string(),
+  role_id: z.string(),
+  auth_method: z.enum(["none", "private_key_jwt"]),
+  verified_at: z.number(),
+});
+export type ConnectedCimdClient = z.infer<typeof ConnectedCimdClientSchema>;
+
 export const AgentProfileSchema = z.object({
   agent_id: z.string(), // "grok" | "muse" | "duet" | dynamic sub-agent id
   display_name: z.string(),
   pubkey: z.string(), // Ed25519 public key (base64) — NEVER include privkey
   ceiling_scope: CapabilityScopeSchema,
   is_sub_agent: z.boolean().optional(),
+  role_id: z.string().optional(),
+  role_ids: z.array(z.string()).optional(), // Stackable granular + guardrail roles
+  status: AgentStatusSchema.optional(),
+  ceiling_override: CapabilityScopeSchema.partial().optional(),
+  policy_version: z.number().int().min(1).optional(),
+  cimd_client_id: z.string().url().optional(),
+  auth_method: z
+    .enum(["ed25519", "cimd_pkce", "cimd_private_key_jwt"])
+    .optional(),
 });
 export type AgentProfile = z.infer<typeof AgentProfileSchema>;
 
@@ -74,6 +258,12 @@ export interface AgentPassport {
   status: PassportStatus;
   signature: string; // Ed25519 signature over canonical payload
   parent_passport?: AgentPassport; // Recursive chain back to Root
+  role_id?: string;
+  role_ids?: string[];
+  role_versions?: Record<string, number>;
+  policy_version?: number;
+  sub?: string; // RFC 8693 human principal subject
+  act?: ActorClaim; // RFC 8693 nested acting agent claim
 }
 
 export const AgentPassportSchema: z.ZodType<AgentPassport> = z.lazy(() =>
@@ -90,6 +280,12 @@ export const AgentPassportSchema: z.ZodType<AgentPassport> = z.lazy(() =>
     status: PassportStatusSchema,
     signature: z.string(),
     parent_passport: AgentPassportSchema.optional(),
+    role_id: z.string().optional(),
+    role_ids: z.array(z.string()).optional(),
+    role_versions: z.record(z.number().int()).optional(),
+    policy_version: z.number().int().min(1).optional(),
+    sub: z.string().optional(),
+    act: ActorClaimSchema.optional(),
   })
 );
 
@@ -154,6 +350,8 @@ export const TraceEventTypeSchema = z.enum([
   "REVOKE",
   "QUARANTINE",
   "APPROVE",
+  "AUTH_DENIED",
+  "ROLE_CHANGE",
 ]);
 export type TraceEventType = z.infer<typeof TraceEventTypeSchema>;
 
@@ -167,6 +365,9 @@ export const TraceEventSchema = z.object({
   resource: z.string().optional(),
   amount_cents: z.number().int().min(0).optional(),
   status: z.enum(["APPROVED", "PENDING_APPROVAL", "BLOCKED"]),
+  actor_id: z.string().optional(),
+  actor_type: PrincipalTypeSchema.optional(),
+  roles_snapshot: z.array(z.string()).optional(),
   deterministic: z.object({
     verdict: VerdictSchema,
     reasons: z.array(z.string()),
@@ -204,6 +405,9 @@ export const SystemStateSnapshotSchema = z.object({
   passports: z.array(AgentPassportSchema),
   traces: z.array(TraceEventSchema), // Newest first
   pending_approval_trace_ids: z.array(z.string()),
+  roles: z.array(AgentRoleSchema).optional(),
+  humans: z.array(HumanPrincipalSchema).optional(),
+  connected_cimd_clients: z.array(ConnectedCimdClientSchema).optional(),
 });
 export type SystemStateSnapshot = z.infer<typeof SystemStateSnapshotSchema>;
 
@@ -278,3 +482,54 @@ export const DemoRunInputSchema = z.object({
     .optional(),
 });
 export type DemoRunInput = z.infer<typeof DemoRunInputSchema>;
+
+// ============================================================================
+// GRANULAR ROLE & AGENT MANAGEMENT INPUT SCHEMAS (MCP / SDK / HTTP)
+// ============================================================================
+
+export const CreateCustomRoleInputSchema = z.object({
+  role_id: z.string().min(1).max(64),
+  display_name: z.string().min(1).max(120),
+  description: z.string().min(1).max(500).default("Custom granular role"),
+  mode: RoleModeSchema.default("grant"),
+  autonomy_level: AutonomyLevelSchema.default("L2_ASSISTED"),
+  principal_types: z.array(PrincipalTypeSchema).optional(),
+  capabilities: z.array(AuthorityCapabilitySchema).optional(),
+  denied_capabilities: z.array(AuthorityCapabilitySchema).optional(),
+  ceiling_scope: CapabilityScopeSchema.optional(),
+  scope_restrictions: CapabilityScopeSchema.partial().optional(),
+  allowed_child_roles: z.array(z.string()).default([]),
+  max_delegation_depth: z.number().int().min(0).default(0),
+  max_ttl_seconds: z.number().int().positive().max(86400).default(1800),
+  semantic_risk_threshold: z.number().int().min(0).max(100).default(55),
+  active: z.boolean().default(true),
+});
+export type CreateCustomRoleInput = z.infer<typeof CreateCustomRoleInputSchema>;
+
+export const UpdateCustomRoleInputSchema = z.object({
+  display_name: z.string().min(1).max(120).optional(),
+  description: z.string().min(1).max(500).optional(),
+  mode: RoleModeSchema.optional(),
+  autonomy_level: AutonomyLevelSchema.optional(),
+  principal_types: z.array(PrincipalTypeSchema).optional(),
+  capabilities: z.array(AuthorityCapabilitySchema).optional(),
+  denied_capabilities: z.array(AuthorityCapabilitySchema).optional(),
+  ceiling_scope: CapabilityScopeSchema.partial().optional(),
+  scope_restrictions: CapabilityScopeSchema.partial().optional(),
+  allowed_child_roles: z.array(z.string()).optional(),
+  max_delegation_depth: z.number().int().min(0).optional(),
+  max_ttl_seconds: z.number().int().positive().max(86400).optional(),
+  semantic_risk_threshold: z.number().int().min(0).max(100).optional(),
+  active: z.boolean().optional(),
+  invalidate_existing_passports: z.boolean().optional(),
+});
+export type UpdateCustomRoleInput = z.infer<typeof UpdateCustomRoleInputSchema>;
+
+export const AssignAgentRolesInputSchema = z.object({
+  role_ids: z.array(z.string().min(1)).optional(),
+  attach: z.array(z.string().min(1)).optional(),
+  detach: z.array(z.string().min(1)).optional(),
+  status: AgentStatusSchema.optional(),
+  ceiling_override: CapabilityScopeSchema.partial().nullable().optional(),
+});
+export type AssignAgentRolesInput = z.infer<typeof AssignAgentRolesInputSchema>;

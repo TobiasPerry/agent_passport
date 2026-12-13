@@ -3,15 +3,29 @@ import type {
   ActionJournalEntry,
   AgentPassport,
   AgentProfile,
+  AgentRole,
+  AgentStatus,
+  AssignAgentRolesInput,
   CapabilityScope,
+  CimdMetadata,
+  ConnectedCimdClient,
+  CreateCustomRoleInput,
+  EffectivePermissions,
   ExecutionRequest,
+  HumanPrincipal,
   PassportStatus,
   PassportUsage,
   SystemStateSnapshot,
   TraceEvent,
+  UpdateCustomRoleInput,
   VaultUpdateInput,
 } from "@agent-passport/contracts";
 import { generateAgentKeypair } from "./crypto/passport";
+import {
+  composeRolePermissions,
+  EMPTY_CAPABILITY_SCOPE,
+  getAgentRoleIds,
+} from "./auth/roles";
 
 // ============================================================================
 // OWNED BY: DEV 1 (see DEV1_CORE_VAULT.md)
@@ -20,6 +34,67 @@ import { generateAgentKeypair } from "./crypto/passport";
 
 export type StoredAgent = AgentProfile & { privkey: string };
 
+export interface CachedCimdEntry {
+  metadata: CimdMetadata;
+  jwks?: { keys: Record<string, unknown>[] };
+  fetched_at: number;
+  expires_at: number;
+}
+
+export interface PendingOAuthRequest {
+  request_id: string;
+  client_id: string;
+  client_name: string;
+  client_domain: string;
+  redirect_uri: string;
+  scope: string;
+  resource: string;
+  code_challenge: string;
+  code_challenge_method: "S256";
+  state?: string;
+  cimd: CimdMetadata;
+  created_at: number;
+  expires_at: number;
+}
+
+export interface IssuedAuthCode {
+  code: string;
+  client_id: string;
+  redirect_uri: string;
+  resource: string;
+  code_challenge: string;
+  code_challenge_method: "S256";
+  principal_id: string;
+  agent_id: string;
+  role_id: string;
+  mandate_intent: string;
+  approved_scope: CapabilityScope;
+  cimd: CimdMetadata;
+  created_at: number;
+  expires_at: number;
+  used: boolean;
+}
+
+export interface IssuedBearerToken {
+  token_hash: string;
+  passport_id: string;
+  agent_id: string;
+  client_id: string;
+  role_id: string;
+  principal_id: string;
+  resource: string;
+  scope_str: string;
+  issued_at: number;
+  expires_at: number;
+}
+
+export interface OAuthRuntimeStore {
+  cimdCache: Map<string, CachedCimdEntry>;
+  pendingRequests: Map<string, PendingOAuthRequest>;
+  authCodes: Map<string, IssuedAuthCode>;
+  accessTokens: Map<string, IssuedBearerToken>;
+}
+
 const NONCE_TTL_MS = 5 * 60_000;
 const DEFAULT_MAX_CLOCK_SKEW_MS = 60_000;
 const DEFAULT_STRIKE_THRESHOLD = 3;
@@ -27,7 +102,11 @@ const DEFAULT_STRIKE_WINDOW_MS = 60_000;
 
 interface InternalStore {
   root: { principal: string; pubkey: string; privkey: string };
+  roles: Map<string, AgentRole>;
+  humans: Map<string, HumanPrincipal>;
   agents: Map<string, StoredAgent>;
+  connectedCimdClients: Map<string, ConnectedCimdClient>;
+  oauth: OAuthRuntimeStore;
   passports: Map<string, AgentPassport>;
   statusReasons: Map<string, string>;
   passportUsage: Map<string, PassportUsage>;
@@ -51,23 +130,129 @@ declare global {
   var __agentPassportStore: InternalStore | undefined;
 }
 
-function createInitialStore(preserveToken?: string): InternalStore {
-  const rootKeys = generateAgentKeypair();
-  const museKeys = generateAgentKeypair();
-  const grokKeys = generateAgentKeypair();
-  const duetKeys = generateAgentKeypair();
-
-  const defaultRepo =
-    process.env.GITHUB_DEFAULT_REPO || "TobiasPerry/agent_passport";
-
-  const agents = new Map<string, StoredAgent>([
+function createDefaultHumans(): Map<string, HumanPrincipal> {
+  return new Map<string, HumanPrincipal>([
     [
-      "muse",
+      "human:tobias",
       {
-        agent_id: "muse",
-        display_name: "Muse — Dev & Ops Agent",
-        pubkey: museKeys.pubkey,
-        privkey: museKeys.privkey,
+        principal_id: "human:tobias",
+        display_name: "Tobias (Root Admin)",
+        role_ids: ["human_admin"],
+        status: "ACTIVE",
+      },
+    ],
+    [
+      "human:alice",
+      {
+        principal_id: "human:alice",
+        display_name: "Alice (Security Approver)",
+        role_ids: ["human_approver"],
+        status: "ACTIVE",
+      },
+    ],
+    [
+      "human:bob",
+      {
+        principal_id: "human:bob",
+        display_name: "Bob (Compliance Auditor)",
+        role_ids: ["human_auditor"],
+        status: "ACTIVE",
+      },
+    ],
+  ]);
+}
+
+function createDefaultRoles(defaultRepo: string): Map<string, AgentRole> {
+  return new Map<string, AgentRole>([
+    [
+      "observer",
+      {
+        role_id: "observer",
+        display_name: "Observer (Read-Only)",
+        description:
+          "Read-only research and inspection agent. Zero spend, zero write actions, cannot delegate.",
+        autonomy_level: "L1_OBSERVE",
+        mode: "grant",
+        principal_types: ["agent", "sub_agent"],
+        capabilities: [
+          "passport:mint",
+          "passport:execute",
+          "passport:revoke:self",
+          "role:read",
+          "trace:read",
+        ],
+        ceiling_scope: {
+          providers: ["github"],
+          actions: ["github:read_repo", "github:list_repos"],
+          allowed_resources: [defaultRepo],
+          max_spend_cents: 0,
+          max_delegation_depth: 0,
+        },
+        allowed_child_roles: [],
+        max_delegation_depth: 0,
+        max_ttl_seconds: 1800,
+        semantic_risk_threshold: 45,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+    [
+      "bug_triager",
+      {
+        role_id: "bug_triager",
+        display_name: "Bug Triager",
+        description:
+          "Engineering worker scoped to reading repositories and filing issues. Zero spend.",
+        autonomy_level: "L3_AUTONOMOUS",
+        mode: "grant",
+        principal_types: ["agent", "sub_agent"],
+        capabilities: [
+          "passport:mint",
+          "passport:delegate",
+          "passport:execute",
+          "passport:revoke:self",
+          "role:read",
+          "trace:read",
+        ],
+        ceiling_scope: {
+          providers: ["github"],
+          actions: [
+            "github:read_repo",
+            "github:list_repos",
+            "github:create_issue",
+          ],
+          allowed_resources: [defaultRepo],
+          max_spend_cents: 0,
+          max_delegation_depth: 1,
+        },
+        allowed_child_roles: ["observer"],
+        max_delegation_depth: 1,
+        max_ttl_seconds: 1800,
+        semantic_risk_threshold: 55,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+    [
+      "devops_ops",
+      {
+        role_id: "devops_ops",
+        display_name: "Dev & Ops Orchestrator",
+        description:
+          "Primary engineering and operations agent with issue creation, repo inspection, CI spend up to $500, and worker delegation.",
+        autonomy_level: "L4_ORCHESTRATOR",
+        mode: "grant",
+        principal_types: ["agent"],
+        capabilities: [
+          "passport:mint",
+          "passport:delegate",
+          "passport:execute",
+          "passport:revoke:self",
+          "role:read",
+          "trace:read",
+        ],
         ceiling_scope: {
           providers: ["github", "pagos"],
           actions: [
@@ -84,6 +269,303 @@ function createInitialStore(preserveToken?: string): InternalStore {
           ],
           max_spend_cents: 50000,
           human_approval_above_cents: 25000,
+          max_delegation_depth: 2,
+        },
+        allowed_child_roles: ["bug_triager", "observer", "ephemeral_worker"],
+        max_delegation_depth: 2,
+        max_ttl_seconds: 3600,
+        semantic_risk_threshold: 60,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+    [
+      "procurement_buyer",
+      {
+        role_id: "procurement_buyer",
+        display_name: "Research & Procurement Buyer",
+        description:
+          "Procurement agent permitted to inspect repos and execute allowlisted vendor payments up to $300 with HITL above $150.",
+        autonomy_level: "L3_AUTONOMOUS",
+        mode: "grant",
+        principal_types: ["agent"],
+        capabilities: [
+          "passport:mint",
+          "passport:delegate",
+          "passport:execute",
+          "passport:revoke:self",
+          "role:read",
+          "trace:read",
+        ],
+        ceiling_scope: {
+          providers: ["github", "pagos"],
+          actions: ["github:read_repo", "github:list_repos", "pagos:pay"],
+          allowed_resources: [defaultRepo, "delta.com", "openai.com", "vercel.com"],
+          max_spend_cents: 30000,
+          human_approval_above_cents: 15000,
+          max_delegation_depth: 1,
+        },
+        allowed_child_roles: ["observer", "ephemeral_worker"],
+        max_delegation_depth: 1,
+        max_ttl_seconds: 1800,
+        semantic_risk_threshold: 40,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+    [
+      "ephemeral_worker",
+      {
+        role_id: "ephemeral_worker",
+        display_name: "Ephemeral Sub-Agent Worker",
+        description:
+          "Delegated sub-agent execution role. Cannot mint root passports, cannot delegate further, and only executes within its parent-attenuated passport.",
+        autonomy_level: "L2_ASSISTED",
+        mode: "grant",
+        principal_types: ["sub_agent"],
+        capabilities: ["passport:execute", "passport:revoke:self"],
+        ceiling_scope: {
+          providers: ["github", "pagos"],
+          actions: [
+            "github:read_repo",
+            "github:list_repos",
+            "github:create_issue",
+            "pagos:pay",
+          ],
+          allowed_resources: ["*"],
+          max_spend_cents: 50000,
+          max_delegation_depth: 0,
+        },
+        allowed_child_roles: [],
+        max_delegation_depth: 0,
+        max_ttl_seconds: 900,
+        semantic_risk_threshold: 50,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+    // ---- Composable Guardrail Roles (mode: "restrict") ----
+    [
+      "guard_dry_run",
+      {
+        role_id: "guard_dry_run",
+        display_name: "Guardrail: Dry-Run Only",
+        description:
+          "Forces dry_run mode on all actions so no external mutations or real spends occur.",
+        autonomy_level: "L1_OBSERVE",
+        mode: "restrict",
+        principal_types: ["agent", "sub_agent"],
+        ceiling_scope: { ...EMPTY_CAPABILITY_SCOPE, dry_run: true },
+        scope_restrictions: { dry_run: true },
+        allowed_child_roles: [],
+        max_delegation_depth: 2,
+        max_ttl_seconds: 3600,
+        semantic_risk_threshold: 60,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+    [
+      "guard_dual_approval",
+      {
+        role_id: "guard_dual_approval",
+        display_name: "Guardrail: Dual Human Approval",
+        description:
+          "Requires 2 distinct human approvers for any mutating or spend action.",
+        autonomy_level: "L2_ASSISTED",
+        mode: "restrict",
+        principal_types: ["agent", "sub_agent"],
+        ceiling_scope: { ...EMPTY_CAPABILITY_SCOPE, require_approvals: 2 },
+        scope_restrictions: { require_approvals: 2 },
+        allowed_child_roles: [],
+        max_delegation_depth: 2,
+        max_ttl_seconds: 3600,
+        semantic_risk_threshold: 60,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+    [
+      "guard_no_delegation",
+      {
+        role_id: "guard_no_delegation",
+        display_name: "Guardrail: No Sub-Agent Delegation",
+        description:
+          "Strips passport:delegate capability and clamps max_delegation_depth to 0.",
+        autonomy_level: "L2_ASSISTED",
+        mode: "restrict",
+        principal_types: ["agent", "sub_agent"],
+        denied_capabilities: ["passport:delegate"],
+        ceiling_scope: { ...EMPTY_CAPABILITY_SCOPE, max_delegation_depth: 0 },
+        scope_restrictions: { max_delegation_depth: 0 },
+        allowed_child_roles: [],
+        max_delegation_depth: 0,
+        max_ttl_seconds: 3600,
+        semantic_risk_threshold: 60,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+    [
+      "guard_triage_label",
+      {
+        role_id: "guard_triage_label",
+        display_name: "Guardrail: Require 'triage' Issue Label",
+        description:
+          "Enforces that github:create_issue calls must include the 'triage' label in params.labels.",
+        autonomy_level: "L2_ASSISTED",
+        mode: "restrict",
+        principal_types: ["agent", "sub_agent"],
+        ceiling_scope: {
+          ...EMPTY_CAPABILITY_SCOPE,
+          param_rules: [
+            { action: "github:create_issue", required_labels: ["triage"] },
+          ],
+        },
+        scope_restrictions: {
+          param_rules: [
+            { action: "github:create_issue", required_labels: ["triage"] },
+          ],
+        },
+        allowed_child_roles: [],
+        max_delegation_depth: 2,
+        max_ttl_seconds: 3600,
+        semantic_risk_threshold: 60,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+    // ---- Human Control-Plane Roles ----
+    [
+      "human_admin",
+      {
+        role_id: "human_admin",
+        display_name: "Human: Root Admin",
+        description:
+          "Full authority control plane: manage Vault keys, customize roles, assign agent roles, approve escalations, and revoke passports.",
+        autonomy_level: "L4_ORCHESTRATOR",
+        mode: "grant",
+        principal_types: ["human"],
+        capabilities: ["*"],
+        ceiling_scope: { ...EMPTY_CAPABILITY_SCOPE },
+        allowed_child_roles: [],
+        max_delegation_depth: 0,
+        max_ttl_seconds: 3600,
+        semantic_risk_threshold: 100,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+    [
+      "human_approver",
+      {
+        role_id: "human_approver",
+        display_name: "Human: Security Approver",
+        description:
+          "Can approve or reject escalated actions and trigger kill-switch revocations. Cannot edit Vault keys or roles.",
+        autonomy_level: "L2_ASSISTED",
+        mode: "grant",
+        principal_types: ["human"],
+        capabilities: [
+          "approval:decide",
+          "passport:revoke:any",
+          "role:read",
+          "agent:read",
+          "trace:read",
+        ],
+        ceiling_scope: { ...EMPTY_CAPABILITY_SCOPE },
+        allowed_child_roles: [],
+        max_delegation_depth: 0,
+        max_ttl_seconds: 3600,
+        semantic_risk_threshold: 100,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+    [
+      "human_auditor",
+      {
+        role_id: "human_auditor",
+        display_name: "Human: Read-Only Auditor",
+        description:
+          "Read-only visibility into agents, roles, passports, Vault summary, and execution traces.",
+        autonomy_level: "L1_OBSERVE",
+        mode: "grant",
+        principal_types: ["human"],
+        capabilities: ["role:read", "agent:read", "vault:read", "trace:read"],
+        ceiling_scope: { ...EMPTY_CAPABILITY_SCOPE },
+        allowed_child_roles: [],
+        max_delegation_depth: 0,
+        max_ttl_seconds: 3600,
+        semantic_risk_threshold: 100,
+        active: true,
+        version: 1,
+        revoked_before_version: 0,
+      },
+    ],
+  ]);
+}
+
+function createEmptyOAuthStore(): OAuthRuntimeStore {
+  return {
+    cimdCache: new Map(),
+    pendingRequests: new Map(),
+    authCodes: new Map(),
+    accessTokens: new Map(),
+  };
+}
+
+function createInitialStore(preserveToken?: string): InternalStore {
+  const rootKeys = generateAgentKeypair();
+  const museKeys = generateAgentKeypair();
+  const grokKeys = generateAgentKeypair();
+  const duetKeys = generateAgentKeypair();
+
+  const defaultRepo =
+    process.env.GITHUB_DEFAULT_REPO || "TobiasPerry/agent_passport";
+
+  const roles = createDefaultRoles(defaultRepo);
+  const humans = createDefaultHumans();
+
+  const agents = new Map<string, StoredAgent>([
+    [
+      "muse",
+      {
+        agent_id: "muse",
+        display_name: "Muse — Dev & Ops Agent",
+        pubkey: museKeys.pubkey,
+        privkey: museKeys.privkey,
+        role_id: "devops_ops",
+        role_ids: ["devops_ops"],
+        status: "ACTIVE",
+        policy_version: 1,
+        auth_method: "ed25519",
+        ceiling_scope: {
+          providers: ["github", "pagos"],
+          actions: [
+            "github:read_repo",
+            "github:list_repos",
+            "github:create_issue",
+            "pagos:pay",
+          ],
+          allowed_resources: [
+            defaultRepo,
+            "vercel.com",
+            "github.com",
+            "attacker-vendor.xyz",
+          ],
+          max_spend_cents: 50000,
+          human_approval_above_cents: 25000,
+          max_delegation_depth: 2,
         },
       },
     ],
@@ -94,12 +576,18 @@ function createInitialStore(preserveToken?: string): InternalStore {
         display_name: "Grok — Research & Procurement",
         pubkey: grokKeys.pubkey,
         privkey: grokKeys.privkey,
+        role_id: "procurement_buyer",
+        role_ids: ["procurement_buyer"],
+        status: "ACTIVE",
+        policy_version: 1,
+        auth_method: "ed25519",
         ceiling_scope: {
           providers: ["github", "pagos"],
           actions: ["github:read_repo", "github:list_repos", "pagos:pay"],
-          allowed_resources: [defaultRepo, "delta.com", "openai.com"],
+          allowed_resources: [defaultRepo, "delta.com", "openai.com", "vercel.com"],
           max_spend_cents: 30000,
           human_approval_above_cents: 15000,
+          max_delegation_depth: 1,
         },
       },
     ],
@@ -110,11 +598,17 @@ function createInitialStore(preserveToken?: string): InternalStore {
         display_name: "Duet — Read-Only Assistant",
         pubkey: duetKeys.pubkey,
         privkey: duetKeys.privkey,
+        role_id: "observer",
+        role_ids: ["observer"],
+        status: "ACTIVE",
+        policy_version: 1,
+        auth_method: "ed25519",
         ceiling_scope: {
           providers: ["github"],
           actions: ["github:read_repo", "github:list_repos"],
           allowed_resources: [defaultRepo],
           max_spend_cents: 0,
+          max_delegation_depth: 0,
         },
       },
     ],
@@ -122,7 +616,11 @@ function createInitialStore(preserveToken?: string): InternalStore {
 
   return {
     root: { principal: "tobias", ...rootKeys },
+    roles,
+    humans,
     agents,
+    connectedCimdClients: new Map(),
+    oauth: createEmptyOAuthStore(),
     passports: new Map(),
     statusReasons: new Map(),
     passportUsage: new Map(),
@@ -147,6 +645,10 @@ function getStore(): InternalStore {
     globalThis.__agentPassportStore = createInitialStore();
   }
   const s = globalThis.__agentPassportStore;
+  if (!s.roles) s.roles = createDefaultRoles(s.vault.github_default_repo);
+  if (!s.humans) s.humans = createDefaultHumans();
+  if (!s.connectedCimdClients) s.connectedCimdClients = new Map();
+  if (!s.oauth) s.oauth = createEmptyOAuthStore();
   if (!s.statusReasons) s.statusReasons = new Map();
   if (!s.passportUsage) s.passportUsage = new Map();
   if (!s.seenNonces) s.seenNonces = new Map();
@@ -327,7 +829,389 @@ export function getStateSnapshot(): SystemStateSnapshot {
     ),
     traces: [...s.traces],
     pending_approval_trace_ids: Array.from(s.pendingApprovals.keys()),
+    roles: Array.from(s.roles.values()),
+    humans: Array.from(s.humans.values()),
+    connected_cimd_clients: Array.from(s.connectedCimdClients.values()),
   };
+}
+
+function syncAgentFromRoles(agent: StoredAgent, roles: ReadonlyMap<string, AgentRole>): void {
+  const roleIds = getAgentRoleIds(agent);
+  if (roleIds.length === 0) return;
+
+  const effective = composeRolePermissions({
+    principalId: agent.agent_id,
+    principalType: agent.is_sub_agent ? "sub_agent" : "agent",
+    roleIds,
+    rolesRegistry: roles,
+    ceilingOverride: agent.ceiling_override,
+  });
+  agent.ceiling_scope = effective.ceiling_scope;
+  agent.role_ids = roleIds;
+  const primaryGrant = roleIds.find((id) => {
+    const r = roles.get(id);
+    return r && (r.mode ?? "grant") === "grant";
+  });
+  agent.role_id = primaryGrant ?? roleIds[0];
+}
+
+function syncAgentsBoundToRole(roleId: string): void {
+  const s = getStore();
+  for (const agent of s.agents.values()) {
+    const bound = getAgentRoleIds(agent);
+    if (bound.includes(roleId)) {
+      syncAgentFromRoles(agent, s.roles);
+      agent.policy_version = (agent.policy_version ?? 1) + 1;
+    }
+  }
+}
+
+export function listRoles(): AgentRole[] {
+  return Array.from(getStore().roles.values());
+}
+
+export function getRole(roleId: string): AgentRole | undefined {
+  return getStore().roles.get(roleId);
+}
+
+export function upsertRole(role: AgentRole): AgentRole {
+  const s = getStore();
+  const existing = s.roles.get(role.role_id);
+  const nextVersion = existing
+    ? Math.max((existing.version ?? 1) + 1, role.version ?? 1)
+    : role.version ?? 1;
+  const normalized: AgentRole = {
+    ...role,
+    mode: role.mode ?? "grant",
+    active: role.active ?? true,
+    version: nextVersion,
+    revoked_before_version:
+      role.revoked_before_version ?? existing?.revoked_before_version ?? 0,
+  };
+  s.roles.set(normalized.role_id, normalized);
+  syncAgentsBoundToRole(normalized.role_id);
+  return normalized;
+}
+
+export function createCustomRole(input: CreateCustomRoleInput): AgentRole {
+  const s = getStore();
+  const mode = input.mode ?? "grant";
+  const ceilingScope: CapabilityScope = input.ceiling_scope ?? {
+    ...EMPTY_CAPABILITY_SCOPE,
+    ...(input.scope_restrictions ?? {}),
+    providers: input.scope_restrictions?.providers ?? [],
+    actions: input.scope_restrictions?.actions ?? [],
+    allowed_resources: input.scope_restrictions?.allowed_resources ?? [],
+    max_spend_cents: input.scope_restrictions?.max_spend_cents ?? 0,
+  };
+
+  const role: AgentRole = {
+    role_id: input.role_id.trim(),
+    display_name: input.display_name.trim(),
+    description: input.description.trim(),
+    autonomy_level: input.autonomy_level,
+    mode,
+    principal_types: input.principal_types ?? ["agent", "sub_agent"],
+    capabilities: input.capabilities,
+    denied_capabilities: input.denied_capabilities,
+    ceiling_scope: ceilingScope,
+    scope_restrictions:
+      mode === "restrict"
+        ? input.scope_restrictions ?? input.ceiling_scope
+        : input.scope_restrictions,
+    allowed_child_roles: input.allowed_child_roles ?? [],
+    max_delegation_depth: input.max_delegation_depth ?? 0,
+    max_ttl_seconds: input.max_ttl_seconds ?? 1800,
+    semantic_risk_threshold: input.semantic_risk_threshold ?? 55,
+    active: input.active ?? true,
+    version: (s.roles.get(input.role_id.trim())?.version ?? 0) + 1,
+    revoked_before_version:
+      s.roles.get(input.role_id.trim())?.revoked_before_version ?? 0,
+    is_custom: true,
+  };
+
+  return upsertRole(role);
+}
+
+export function updateCustomRole(
+  roleId: string,
+  patch: UpdateCustomRoleInput
+): AgentRole | undefined {
+  const s = getStore();
+  const existing = s.roles.get(roleId);
+  if (!existing) return undefined;
+
+  const nextVersion = (existing.version ?? 1) + 1;
+  const nextScope: CapabilityScope = patch.ceiling_scope
+    ? {
+        ...existing.ceiling_scope,
+        ...patch.ceiling_scope,
+      }
+    : existing.ceiling_scope;
+
+  const nextRestrictions =
+    patch.scope_restrictions !== undefined
+      ? {
+          ...(existing.scope_restrictions ?? {}),
+          ...patch.scope_restrictions,
+        }
+      : existing.scope_restrictions;
+
+  const updated: AgentRole = {
+    ...existing,
+    display_name: patch.display_name ?? existing.display_name,
+    description: patch.description ?? existing.description,
+    mode: patch.mode ?? existing.mode ?? "grant",
+    autonomy_level: patch.autonomy_level ?? existing.autonomy_level,
+    principal_types: patch.principal_types ?? existing.principal_types,
+    capabilities: patch.capabilities ?? existing.capabilities,
+    denied_capabilities:
+      patch.denied_capabilities ?? existing.denied_capabilities,
+    ceiling_scope: nextScope,
+    scope_restrictions: nextRestrictions,
+    allowed_child_roles:
+      patch.allowed_child_roles ?? existing.allowed_child_roles,
+    max_delegation_depth:
+      patch.max_delegation_depth ?? existing.max_delegation_depth,
+    max_ttl_seconds: patch.max_ttl_seconds ?? existing.max_ttl_seconds,
+    semantic_risk_threshold:
+      patch.semantic_risk_threshold ?? existing.semantic_risk_threshold,
+    active: patch.active ?? existing.active ?? true,
+    version: nextVersion,
+    revoked_before_version: patch.invalidate_existing_passports
+      ? nextVersion
+      : existing.revoked_before_version ?? 0,
+  };
+
+  s.roles.set(roleId, updated);
+  syncAgentsBoundToRole(roleId);
+  return updated;
+}
+
+export function setRoleActive(
+  roleId: string,
+  active: boolean
+): AgentRole | undefined {
+  return updateCustomRole(roleId, {
+    active,
+    invalidate_existing_passports: !active,
+  });
+}
+
+export function deleteRole(roleId: string): boolean {
+  const s = getStore();
+  if (!s.roles.has(roleId)) return false;
+  s.roles.delete(roleId);
+  for (const agent of s.agents.values()) {
+    const current = getAgentRoleIds(agent);
+    if (current.includes(roleId)) {
+      const remaining = current.filter((id) => id !== roleId);
+      agent.role_ids = remaining;
+      agent.role_id = remaining[0];
+      if (remaining.length > 0) {
+        syncAgentFromRoles(agent, s.roles);
+      } else {
+        agent.ceiling_scope = { ...EMPTY_CAPABILITY_SCOPE };
+      }
+      agent.policy_version = (agent.policy_version ?? 1) + 1;
+    }
+  }
+  return true;
+}
+
+export function listHumans(): HumanPrincipal[] {
+  return Array.from(getStore().humans.values());
+}
+
+export function getHuman(principalId: string): HumanPrincipal | undefined {
+  return getStore().humans.get(principalId);
+}
+
+export function getRolesMap(): ReadonlyMap<string, AgentRole> {
+  return getStore().roles;
+}
+
+export function getAgentEffectivePermissions(
+  agentId: string
+): EffectivePermissions | undefined {
+  const s = getStore();
+  const agent = s.agents.get(agentId);
+  if (!agent) return undefined;
+  return composeRolePermissions({
+    principalId: agent.agent_id,
+    principalType: agent.is_sub_agent ? "sub_agent" : "agent",
+    roleIds: getAgentRoleIds(agent),
+    rolesRegistry: s.roles,
+    ceilingOverride: agent.ceiling_override,
+  });
+}
+
+export function assignAgentRoles(
+  agentId: string,
+  input: AssignAgentRolesInput
+): { ok: true; agent: StoredAgent; effective: EffectivePermissions } | { ok: false; error: string } {
+  const s = getStore();
+  const agent = s.agents.get(agentId);
+  if (!agent) {
+    return { ok: false, error: `Agent '${agentId}' not found` };
+  }
+
+  let nextRoles = input.role_ids !== undefined
+    ? [...input.role_ids]
+    : getAgentRoleIds(agent);
+
+  if (input.attach && input.attach.length > 0) {
+    for (const r of input.attach) {
+      if (!nextRoles.includes(r)) nextRoles.push(r);
+    }
+  }
+  if (input.detach && input.detach.length > 0) {
+    const removeSet = new Set(input.detach);
+    nextRoles = nextRoles.filter((r) => !removeSet.has(r));
+  }
+
+  const unknown = nextRoles.filter((id) => !s.roles.has(id));
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      error: `Unknown role(s): ${unknown.join(", ")}`,
+    };
+  }
+
+  if (input.status !== undefined) {
+    agent.status = input.status;
+  }
+  if (input.ceiling_override !== undefined) {
+    agent.ceiling_override =
+      input.ceiling_override === null ? undefined : input.ceiling_override;
+  }
+
+  agent.role_ids = nextRoles;
+  agent.role_id = nextRoles[0];
+  if (nextRoles.length > 0) {
+    syncAgentFromRoles(agent, s.roles);
+  } else {
+    agent.ceiling_scope = { ...EMPTY_CAPABILITY_SCOPE };
+  }
+  agent.policy_version = (agent.policy_version ?? 1) + 1;
+
+  const effective = composeRolePermissions({
+    principalId: agent.agent_id,
+    principalType: agent.is_sub_agent ? "sub_agent" : "agent",
+    roleIds: nextRoles,
+    rolesRegistry: s.roles,
+    ceilingOverride: agent.ceiling_override,
+  });
+
+  return { ok: true, agent, effective };
+}
+
+export function attachRoleToAgent(agentId: string, roleId: string) {
+  return assignAgentRoles(agentId, { attach: [roleId] });
+}
+
+export function detachRoleFromAgent(agentId: string, roleId: string) {
+  return assignAgentRoles(agentId, { detach: [roleId] });
+}
+
+export function setAgentStatus(
+  agentId: string,
+  status: AgentStatus
+): StoredAgent | undefined {
+  const agent = getStore().agents.get(agentId);
+  if (!agent) return undefined;
+  agent.status = status;
+  agent.policy_version = (agent.policy_version ?? 1) + 1;
+  return agent;
+}
+
+export function listConnectedCimdClients(): ConnectedCimdClient[] {
+  return Array.from(getStore().connectedCimdClients.values());
+}
+
+export function upsertCimdAgent(input: {
+  client_id: string;
+  client_name: string;
+  domain: string;
+  role_id: string;
+  auth_method: "none" | "private_key_jwt";
+  ceiling_scope: CapabilityScope;
+  pubkey?: string;
+}): StoredAgent {
+  const s = getStore();
+  // Deterministic readable agent_id derived from CIMD client_id URL
+  const hash = crypto
+    .createHash("sha256")
+    .update(input.client_id)
+    .digest("hex")
+    .slice(0, 8);
+  const slug = input.domain
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 24);
+  const agentId = `cimd:${slug || "client"}-${hash}`;
+
+  const existing = s.agents.get(agentId);
+  const generatedKeys = existing
+    ? { pubkey: existing.pubkey, privkey: existing.privkey }
+    : input.pubkey
+      ? { pubkey: input.pubkey, privkey: "" }
+      : generateAgentKeypair();
+
+  const existingGuardrails = existing
+    ? getAgentRoleIds(existing).filter((id) => s.roles.get(id)?.mode === "restrict")
+    : [];
+  const mergedRoleIds = Array.from(new Set([input.role_id, ...existingGuardrails]));
+
+  const agent: StoredAgent = {
+    agent_id: agentId,
+    display_name: `${input.client_name} (${input.domain})`,
+    pubkey: input.pubkey ?? generatedKeys.pubkey,
+    privkey: input.pubkey ? "" : generatedKeys.privkey,
+    ceiling_scope: input.ceiling_scope,
+    role_id: input.role_id,
+    role_ids: mergedRoleIds,
+    status: existing?.status ?? "ACTIVE",
+    policy_version: existing?.policy_version ?? 1,
+    ceiling_override: existing?.ceiling_override,
+    cimd_client_id: input.client_id,
+    auth_method:
+      input.auth_method === "private_key_jwt"
+        ? "cimd_private_key_jwt"
+        : "cimd_pkce",
+  };
+  if (existingGuardrails.length > 0 || existing?.ceiling_override) {
+    syncAgentFromRoles(agent, s.roles);
+  }
+  s.agents.set(agentId, agent);
+
+  s.connectedCimdClients.set(input.client_id, {
+    client_id: input.client_id,
+    client_name: input.client_name,
+    domain: input.domain,
+    agent_id: agentId,
+    role_id: input.role_id,
+    auth_method: input.auth_method,
+    verified_at: Date.now(),
+  });
+
+  return agent;
+}
+
+export function getStoredAgentByClientId(
+  clientId: string
+): StoredAgent | undefined {
+  for (const agent of getStore().agents.values()) {
+    if (agent.cimd_client_id === clientId) {
+      return agent;
+    }
+  }
+  return undefined;
+}
+
+export function getOAuthStore(): OAuthRuntimeStore {
+  return getStore().oauth;
 }
 
 export function getStoredAgent(agentId: string): StoredAgent | undefined {
@@ -337,12 +1221,20 @@ export function getStoredAgent(agentId: string): StoredAgent | undefined {
 export function registerSubAgent(
   subAgentId: string,
   displayName: string,
-  ceiling: CapabilityScope
+  ceiling: CapabilityScope,
+  roleIds?: string[]
 ): StoredAgent {
   const s = getStore();
   const existing = s.agents.get(subAgentId);
+  const resolvedRoles =
+    roleIds && roleIds.length > 0 ? roleIds : ["ephemeral_worker"];
   if (existing) {
     existing.ceiling_scope = ceiling;
+    existing.ceiling_override = ceiling;
+    if (roleIds && roleIds.length > 0) {
+      existing.role_ids = roleIds;
+      existing.role_id = roleIds[0];
+    }
     return existing;
   }
   const keys = generateAgentKeypair();
@@ -352,6 +1244,11 @@ export function registerSubAgent(
     pubkey: keys.pubkey,
     privkey: keys.privkey,
     ceiling_scope: ceiling,
+    ceiling_override: ceiling,
+    role_id: resolvedRoles[0],
+    role_ids: resolvedRoles,
+    status: "ACTIVE",
+    policy_version: 1,
     is_sub_agent: true,
   };
   s.agents.set(subAgentId, agent);
