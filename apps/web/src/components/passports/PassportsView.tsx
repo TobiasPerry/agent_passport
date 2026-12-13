@@ -287,11 +287,12 @@ function FamilyCard({
           <button
             type="button"
             onClick={() => onOpen(firstSub)}
-            className="flex w-fit items-center gap-1.5 text-left text-[13px] text-muted hover:text-ink"
+            className="flex w-full max-w-[300px] items-center gap-1.5 text-left text-[13px] text-muted hover:text-ink"
           >
             <CornerDownRight className="h-3 w-3 shrink-0" />
-            {getAgentMeta(firstSub.subject_agent_id, displayName(firstSub.subject_agent_id)).name} ·{" "}
-            <span className="line-clamp-1">{firstSub.mandate_intent}</span>
+            <span className="truncate">
+              {getAgentMeta(firstSub.subject_agent_id, displayName(firstSub.subject_agent_id)).name} · {firstSub.mandate_intent}
+            </span>
           </button>
         )}
       </div>

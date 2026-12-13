@@ -77,7 +77,7 @@ export function ChromePassportCard({
               filter: "blur(2.5px)",
               boxShadow: frozen
                 ? "-6px 0 16px 1px rgba(220,70,50,0.8)"
-                : "-6px 0 16px 1px rgba(255,150,60,0.8), -1px 0 4px rgba(255,225,190,0.95)",
+                : "-6px 0 16px 1px rgba(255,255,255,0.28), -1px 0 4px rgba(255,255,255,0.6)",
             }}
           />
           <div
@@ -89,7 +89,7 @@ export function ChromePassportCard({
               height: "18%",
               borderRadius: "50%",
               background:
-                "radial-gradient(closest-side,#ffffff 0%,#ffe3b8 35%,rgba(255,150,60,0.7) 60%,rgba(255,120,40,0) 100%)",
+                "radial-gradient(closest-side,rgba(255,255,255,0.55) 0%,rgba(215,215,212,0.22) 50%,rgba(255,255,255,0) 100%)",
               filter: "blur(3px)",
             }}
           />
