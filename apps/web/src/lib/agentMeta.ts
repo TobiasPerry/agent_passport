@@ -12,13 +12,19 @@ const KNOWN: Record<string, Omit<AgentMeta, "agentId">> = {
   muse: { name: "Muse", tagline: "Dev & ops agent", logo: "/agents/muse.png" },
   grok: { name: "Grok Bot", tagline: "Research & procurement", logo: "/agents/grok.png" },
   duet: { name: "Claude Duet", tagline: "Read-only assistant", logo: "/agents/duet.png" },
-  openclaw: { name: "OpenClaw", tagline: "Personal agent · via MCP", logo: null },
-  hermes: { name: "Hermes", tagline: "Personal agent · via MCP", logo: null },
+  openclaw: { name: "OpenClaw", tagline: "Personal agent · via MCP", logo: "/agents/openclaw.png" },
+  hermes: { name: "Hermes", tagline: "Personal agent · via MCP", logo: "/agents/hermes.png" },
 };
 
 export function getAgentMeta(agentId: string, displayName?: string): AgentMeta {
   const known = KNOWN[agentId];
   if (known) return { agentId, ...known };
+  // Agents that signed in over MCP OAuth get a "cimd:<domain>-<hash>" id; recognise
+  // the personal agents we offer on the Connect screen by their client name.
+  if (agentId.startsWith("cimd:") && displayName) {
+    const match = /hermes/i.test(displayName) ? "hermes" : /openclaw/i.test(displayName) ? "openclaw" : null;
+    if (match) return { agentId, ...KNOWN[match], name: displayName.split("(")[0].trim() || KNOWN[match].name };
+  }
   // Sub-agents and unknown agents: derive a readable name from the id.
   const name =
     displayName?.split("·")[0]?.trim() ||
